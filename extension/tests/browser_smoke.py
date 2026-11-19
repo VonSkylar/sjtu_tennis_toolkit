@@ -237,6 +237,28 @@ def run():
         panel.click("#reset")
         wait_for(lambda s: s["settings"]["rush"]["times"] == default_times)
         checked("restoring rush defaults resets the saved priority order", True)
+        # The page blocks new selections until the previous one has finished clearing.
+        config.update(rejectedHour="21:00", requireDeselection=True,
+                      rushSlots=[{"hour": 21, "court": 4}, {"hour": 21, "court": 1}, {"hour": 20, "court": 4}])
+        events.clear()
+        rush = state()["settings"]["rush"]
+        rush["releaseTime"] = panel.evaluate("async()=>{const r=await import('./rules.js');return r.chinaTime(Date.now()+4000)}")
+        send("START", mode="rush", config=rush)
+        result = wait_for(lambda s: not s["task"]["active"] or s["task"]["status"] == "manual", timeout=30)["task"]
+        checked("rush recovers from rejected selections left in the order summary", result["status"] == "success")
+        checked("rush submits one selection at a time in court and time priority order",
+                [(e["court"], e["hour"], e["selectionCount"]) for e in events if e["action"] == "submit"] ==
+                [("场地4", "21:00", 1), ("场地1", "21:00", 1), ("场地4", "20:00", 1)])
+        checked("rush clears the rejected selection before clicking the next candidate",
+                [(e["action"], e["court"], e["hour"]) for e in events if e["action"] in {"select", "deselect", "blocked-select"}] ==
+                [("select", "场地4", "21:00"), ("deselect", "场地4", "21:00"), ("select", "场地1", "21:00"),
+                 ("deselect", "场地1", "21:00"), ("select", "场地4", "20:00")])
+        checked("rush fallback never reloads or changes the date after initial setup",
+                sum(e["action"] == "loaded" for e in events) == 1 and
+                [e["date"] for e in events if e["action"] == "date"] == [result["config"]["targetDate"]])
+        send("STOP_ALARM")
+        config.pop("rejectedHour")
+        config.pop("requireDeselection")
         # The real content agent recognizes the daily limit and persists cooldown.
         config.pop("rushSlots")
         config["daily"]=True;school.reload();events.clear()

@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>预约页面测试夹具</title>
-<style>body{font-family:sans-serif;padding:24px;color:#24382b}button{padding:10px;margin:4px}table{border-collapse:collapse;margin:20px 0}th,td{width:46px;min-width:46px;height:36px;text-align:center;border:1px solid white;font-size:12px}td.available{background:rgb(128,203,234);cursor:pointer}td.unavailable{background:rgb(215,215,215)}td.selected{background:rgb(67,160,71)}#selection{padding:12px;background:#eef5e6;width:360px;min-height:40px}.el-dialog{position:fixed;left:240px;top:160px;width:360px;padding:25px;background:white;border:1px solid #aaa;box-shadow:0 0 0 2000px #0003;z-index:20}.el-dialog label{display:block;padding:10px}.el-message{position:fixed;top:20px;left:500px;background:#dff5d3;padding:15px;min-width:200px;z-index:40}</style>
+<style>body{font-family:sans-serif;padding:24px;color:#24382b}button{padding:10px;margin:4px}table{border-collapse:collapse;margin:20px 0}th,td{width:46px;min-width:46px;height:36px;text-align:center;border:1px solid white;font-size:12px}td.available{background:rgb(128,203,234);cursor:pointer}td.unavailable{background:rgb(215,215,215)}td.selected-seat{background:rgb(67,160,71)}#selection{padding:12px;background:#eef5e6;width:360px;min-height:40px}.el-dialog{position:fixed;left:240px;top:160px;width:360px;padding:25px;background:white;border:1px solid #aaa;box-shadow:0 0 0 2000px #0003;z-index:20}.el-dialog label{display:block;padding:10px}.el-message{position:fixed;top:20px;left:500px;background:#dff5d3;padding:15px;min-width:200px;z-index:40}</style>
 </head><body><h1>胡晓明网球场</h1><div id="dates"></div><table id="grid"></table><aside id="selection"></aside><button id="order" disabled>立即下单</button>
 <div class="el-dialog" role="dialog" hidden><h2>预订须知</h2><label><input type="checkbox">本人已认真阅读并同意预订须知</label><button id="submit" disabled>提交订单</button></div>
 <script>
@@ -20,7 +20,15 @@ if(location.hash==='#/'){
  document.body.innerHTML='<h1>智慧场馆</h1><p>胡晓明网球场</p><p>东区网球场</p>';record('home');return;
 }
 document.querySelector('h1').textContent=location.hash.includes('3466293b-a7d8-45be-a918-8526e3bed4c5')?'东区网球场':'胡晓明网球场';
-let selected=null,selectedDate=date(1);
+let selectedDate=date(1);
+const selections=new Map(),summary=document.getElementById('selection');
+function showSelections(){
+ summary.replaceChildren(...Array.from(selections.values(),entry=>{
+  const line=document.createElement('div'),end=String(Number(entry.hour.slice(0,2))+1).padStart(2,'0');
+  line.textContent=`${selectedDate} ${entry.court} ${entry.hour}-${end}:00`;return line;
+ }));
+ document.getElementById('order').disabled=!selections.size;
+}
 for(let i=0;i<8;i++){const b=document.createElement('button');b.textContent=date(i);b.onclick=()=>{selectedDate=b.textContent;record('date',{date:selectedDate});};document.getElementById('dates').append(b);}
 const table=document.getElementById('grid');const head=table.insertRow();head.insertCell().textContent='时间';for(let court=1;court<=8;court++)head.insertCell().textContent=`场地${court}`;
 for(let hour=7;hour<22;hour++){
@@ -30,7 +38,20 @@ for(let hour=7;hour<22;hour++){
    ? fixture.rushSlots.some(slot=>slot.hour===hour&&slot.court===court)
    : hour===19&&(court===6||fixture.multiple&&court===7);
   cell.className=available?'available':'unavailable';
-  if(available)cell.onclick=()=>{document.querySelectorAll('td.selected').forEach(el=>el.className='available');cell.className='selected';selected={court:`场地${court}`,hour:`${String(hour).padStart(2,'0')}:00`};document.getElementById('selection').textContent=`${selectedDate} ${selected.court} ${selected.hour}-${String(hour+1).padStart(2,'0')}:00`;document.getElementById('order').disabled=false;record('select',selected);};
+  if(available)cell.onclick=()=>{
+   const slot={court:`场地${court}`,hour:`${String(hour).padStart(2,'0')}:00`};
+   if(selections.has(cell)) {
+    const deselect=()=>{
+     selections.delete(cell);cell.className='available';showSelections();record('deselect',slot);
+    };
+    if(fixture.requireDeselection) setTimeout(deselect,160);else deselect();
+    return;
+   }
+   if(fixture.requireDeselection&&selections.size) {record('blocked-select',slot);return;}
+   for(const old of selections.keys()) old.className='available';
+   selections.clear();selections.set(cell,slot);cell.className='inner-seat selected-seat';
+   showSelections();record('select',slot);
+  };
  }
 }
 document.getElementById('order').onclick=()=>{
@@ -39,9 +60,11 @@ document.getElementById('order').onclick=()=>{
 };
 document.querySelector('input').onchange=e=>{document.getElementById('submit').disabled=!e.target.checked;};
 document.getElementById('submit').onclick=()=>{
- record('submit',selected);document.querySelector('.el-dialog').hidden=true;
- if(fixture.outcome==='success'||fixture.outcome==='failure'){const toast=document.createElement('div');toast.className='el-message';toast.textContent=fixture.outcome==='success'?'预约成功':'下单失败';document.body.append(toast);}
- if(fixture.outcome==='unknown') briefNotice('资格核验返回 E-412，请稍后查看结果');
+ const [selected]=selections.values();
+ record('submit',{...selected,selectionCount:selections.size});document.querySelector('.el-dialog').hidden=true;
+ const outcome=selected.hour===fixture.rejectedHour?'failure':fixture.outcome;
+ if(outcome==='success'||outcome==='failure'){const toast=document.createElement('div');toast.className='el-message';toast.textContent=outcome==='success'?'预约成功':`${selected.court} ${selectedDate} ${selected.hour} 已被预定，请重新选择时段。`;document.body.append(toast);}
+ if(outcome==='unknown') briefNotice('资格核验返回 E-412，请稍后查看结果');
 };
 if(fixture.daily){const p=document.createElement('p');p.textContent='每日请求超过限制，无法获取';document.body.prepend(p);}
 if(fixture.frequent){const p=document.createElement('p');p.textContent='请求 过于\n频繁，请稍后再试';document.body.prepend(p);}

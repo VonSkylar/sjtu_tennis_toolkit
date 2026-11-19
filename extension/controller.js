@@ -346,7 +346,7 @@ export class Controller {
   async orderStep(t) {
     const a=t.attempt,key=a.slot.venue;
     if(a.stage==="result") {
-      const result=await this.call(t,key,"result",{timeout:3100});
+      const result=await this.call(t,key,"result",{slot:a.slot,timeout:3100});
       if(result.kind==="loading"&&this.now()-a.submitAt<12000) {t.nextAt=this.now()+300;return;}
       if(result.kind==="success") {
         t.autoHalted=true;this.log(t,`学校页面已确认下单成功：${slotText(a.slot)}`);

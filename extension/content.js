@@ -44,8 +44,12 @@
     return Array.from(root.querySelectorAll("button,[role=button],.el-button,.ant-btn")).filter(visible).filter(el=>norm(el.innerText).includes(text)&&!el.disabled&&!/disabled/.test(String(el.className))).at(-1);
   }
   function dialog() {return Array.from(document.querySelectorAll(".el-dialog,[role=dialog],.ant-modal,.van-dialog")).filter(visible).find(el=>/预订须知|预定须知|本人已认真阅读|自愿接受/.test(norm(el.innerText)));}
-  function selectionSummary(slot) {
-    const range=`${slot.hour}-${String(Number(slot.hour.slice(0,2))+1).padStart(2,"0")}:00`,entries=new Set();
+  function selectionKey(slot) {
+    const end=`${String(Number(slot.hour.slice(0,2))+1).padStart(2,"0")}:00`;
+    return `${slot.court}|${slot.hour}-${end}`;
+  }
+  function selectedEntries() {
+    const entries=new Set();
     // Check a small order-summary container, not the whole body (which contains all court labels).
     for(let el of all().filter(el=>el.children.length===0&&/\d{2}:00-\d{2}:00/.test(norm(el.innerText).replace(/[~～—至]/g,"-")))) {
       for(let depth=0;el&&depth<5;depth++,el=el.parentElement) {
@@ -65,9 +69,37 @@
         }
       }
     }
-    return {matches:entries.size===1&&entries.has(`${slot.court}|${range}`),hasAny:entries.size>0};
+    return entries;
   }
-  const selected=slot=>selectionSummary(slot).matches;
+  const onlySelected=(entries,key)=>entries.size===1&&entries.has(key);
+  const selected=slot=>onlySelected(selectedEntries(),selectionKey(slot));
+  const selectionConflict=()=>({kind:"manual",message:"订单栏已有其他场次，请清空后点击检查并继续"});
+  async function slotTarget(slot,message) {
+    const query=args({targetCourt:slot.court,targetHour:slot.hour});
+    let cell=P.cell(query);
+    if(["available","selected"].includes(cell.state)&&(cell.x<4||cell.x>innerWidth-4||cell.y<4||cell.y>innerHeight-4)) {
+      const candidate=all().find(el=>{const r=el.getBoundingClientRect();return r.width>=25&&r.width<=120&&r.height>=20&&r.height<=90&&Math.abs(r.left+r.width/2-cell.x)<2&&Math.abs(r.top+r.height/2-cell.y)<2;});
+      candidate?.scrollIntoView({block:"center",inline:"center"});await sleep(80);guard(message);
+      cell=P.cell(query);
+    }
+    const el=["available","selected"].includes(cell.state)?document.elementFromPoint(cell.x,cell.y):null;
+    return {cell,el};
+  }
+  async function clearRejectedSelection(slot,message) {
+    const {cell,el}=await slotTarget(slot,message);
+    const key=selectionKey(slot),entries=selectedEntries();
+    if(!entries.size) return true;
+    const toggle=el?.closest(".inner-seat.selected-seat");
+    if(!toggle||!onlySelected(entries,key)) return false;
+    click(toggle,message,cell);
+    for(let n=0;n<12;n++) {
+      await sleep(100);guard(message);
+      const current=selectedEntries();
+      if(!current.size) return true;
+      if(!onlySelected(current,key)) return false;
+    }
+    return false;
+  }
   function clearNotices() {for(const el of document.querySelectorAll(".el-message,.ant-message,.van-toast,.toast,[role=alert]")) el.remove();}
   function visibleOrderNotices() {
     const dialogs=document.querySelectorAll('[role="alertdialog"],.el-message-box,.el-notification,.ant-modal-confirm,.ant-notification-notice');
@@ -155,19 +187,25 @@
     if(m.action==="select") {
       binding.submitted=false;
       clearNotices();P.scroll(args({targetHour:m.slot.hour}));await sleep(100);guard(m);
-      if(selected(m.slot)) return {kind:"selected"};
-      if(selectionSummary(m.slot).hasAny) return {kind:"manual",message:"订单栏已有其他场次，请清空后点击检查并继续"};
-      let cell=P.cell(args({targetCourt:m.slot.court,targetHour:m.slot.hour}));
+      const entries=selectedEntries(),targetKey=selectionKey(m.slot);
+      const rejected=binding.deadline?binding.rejectedSlot:null;
+      if(rejected&&onlySelected(entries,selectionKey(rejected))) {
+        if(!await clearRejectedSelection(rejected,m)) return selectionConflict();
+      }else if(onlySelected(entries,targetKey)) {
+        binding.rejectedSlot=null;return {kind:"selected"};
+      }else if(entries.size) return selectionConflict();
+      binding.rejectedSlot=null;
+
+      const {cell,el}=await slotTarget(m.slot,m);
       if(!["available","selected"].includes(cell.state)) return {kind:"unavailable",message:cell.reason};
-      if(cell.x<4||cell.x>innerWidth-4||cell.y<4||cell.y>innerHeight-4) {
-        const candidate=all().find(el=>{const r=el.getBoundingClientRect();return r.width>=25&&r.width<=120&&r.height>=20&&r.height<=90&&Math.abs(r.left+r.width/2-cell.x)<2&&Math.abs(r.top+r.height/2-cell.y)<2;});
-        candidate?.scrollIntoView({block:"center",inline:"center"});await sleep(80);guard(m);
-        cell=P.cell(args({targetCourt:m.slot.court,targetHour:m.slot.hour}));
-      }
-      const el=document.elementFromPoint(cell.x,cell.y);
       if(!el) return {kind:"loading",message:"目标格子不在可点击区域"};
+      if(selectedEntries().size) return selectionConflict();
       click(el,m,cell);
-      for(let n=0;n<12;n++) {await sleep(100);guard(m);if(selected(m.slot)) return {kind:"selected"};if(failure()) return {kind:"failure",message:failure()};}
+      for(let n=0;n<12;n++) {
+        await sleep(100);guard(m);
+        if(selected(m.slot)) return {kind:"selected"};
+        const bad=failure();if(bad) return {kind:"failure",message:bad};
+      }
       return {kind:"unavailable",message:"点击后未能在订单栏确认目标场次"};
     }
     if(m.action==="open_order") {
@@ -217,6 +255,7 @@
     if(m.documentId!==docId||m.runId!==binding?.id||binding?.cancelled||m.seq<=highest||busy) {respond({ok:false,error:"STALE_COMMAND",documentId:docId});return;}
     highest=m.seq;busy=true;executing=m;
     perform(m).then(result=>{
+      if(binding?.id===m.runId&&result.kind==="failure"&&(m.action==="result"||m.action==="open_order")) binding.rejectedSlot=m.slot;
       const response=withOrderNotices({ok:true,documentId:docId,...result});cache.set(m.commandId,response);
       if(cache.size>64) cache.delete(cache.keys().next().value);respond(response);
     }).catch(e=>respond(withOrderNotices({ok:false,error:e.message,documentId:docId}))).finally(()=>{busy=false;});return true;
