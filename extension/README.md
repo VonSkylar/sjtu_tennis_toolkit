@@ -2,16 +2,22 @@
 
 在 Windows 或 Mac 的 **Chrome / Microsoft Edge 120 及以上版本**中使用。安装后直接在当前浏览器运行，不需要 Python、Playwright、本地服务或服务器。首版不支持手机和 Safari。
 
-## 安装（第一次约几步操作）
+## 安装与更新
 
-1. 把 `sjtu-tennis-extension-1.0.8.zip` 解压到一个长期保留的文件夹。
-2. Chrome 打开 `chrome://extensions`；Edge 打开 `edge://extensions`。
-3. 开启“开发者模式”，点击“加载已解压的扩展程序”，选择**里面有 `manifest.json` 的文件夹**。
+### 从源码安装（Chrome / Edge）
+
+1. 在 [GitHub 仓库首页](https://github.com/VonSkylar/sjtu_tennis_toolkit)选择 **Code → Download ZIP**，将源码解压到一个长期保留的位置。已有源码时可跳过这一步。
+2. Chrome 打开 `chrome://extensions`，Edge 打开 `edge://extensions`。
+3. 开启“开发者模式”，点击“加载已解压的扩展程序”，选择源码中的 **`extension/` 文件夹**。该文件夹里有 `manifest.json`。
 4. 在浏览器工具栏的扩展菜单中找到“网球预约助手”，固定图标，点击打开侧边栏。
 
-也可以直接加载源码仓库的 `extension` 文件夹。不要删除或移动已经加载的文件夹；更新时替换该目录内容，再到扩展管理页点击“重新加载”。扩展更新后需要重新开始任务。
+如果你已拿到单独的扩展 ZIP，解压后直接从第 2 步开始，加载解压后含 `manifest.json` 的文件夹。
 
-Chrome 商店版可通过[商店页面](https://chromewebstore.google.com/detail/bmiackkadmpgoimbjlfaghdaicjknpkj)安装，之后由 Chrome 自动更新。商店版和开发者模式版本各有自己的本地设置。切换时请先停止并停用旧版，再在商店版重新设置。维护者可参考[发布说明](CHROME_WEB_STORE.md)。
+手动更新时，先停止任务，把新版 `manifest.json` 所在文件夹里的内容替换到原安装目录。在扩展管理页点击“重新加载”，刷新已打开的学校预约标签页，再启动任务。
+
+### 从 Chrome 网上应用店安装（Chrome）
+
+如果你的 Google 账号有安装权限，可以在 Chrome 打开[商店页面](https://chromewebstore.google.com/detail/bmiackkadmpgoimbjlfaghdaicjknpkj)安装，之后由 Chrome 自动更新。商店版和手动安装版各有自己的本地设置。切换前请先停止任务并停用原有版本，再在新安装的版本中重新设置。维护者可参考[发布说明](CHROME_WEB_STORE.md)。
 
 ### 从 1.0.0 更新到 1.0.1
 
@@ -86,6 +92,6 @@ python -X utf8 extension/tools/package.py
 python -X utf8 extension/tools/package.py --store
 ```
 
-`tools/sync_probes.py` 将旧版共享 JavaScript 探针转成插件内的静态可执行函数；仅在维护探针时运行。打包脚本不包含开发工具、测试或 Python 文件。`--store` 生成商店专用 ZIP，上传时无需解压。
+`tools/sync_probes.py` 将旧版共享 JavaScript 探针转成插件内的静态可执行函数，仅在维护探针时运行。打包脚本将 ZIP 输出到本地 `dist/` 目录。默认生成供手动安装的 ZIP，`--store` 生成可直接上传到商店的 ZIP。两种 ZIP 均只打包扩展所需文件，手动安装包还附带说明文档。
 
 场馆、开放时段、日期窗口和抢场默认值维护在 [booking_rules.json](../sjtu_tennis_toolkit/booking_rules.json)。Python 版直接读取，插件打包时自动更新 `booking-rules.js`。使用源码目录调试时，在修改规则后运行 `python -X utf8 extension/tools/package.py --sync-rules`，再重新加载插件。请将规则源文件和生成的文件一起提交。

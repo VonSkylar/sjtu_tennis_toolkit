@@ -3,15 +3,18 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Playwright 1.44+](https://img.shields.io/badge/playwright-1.44+-green.svg)](https://playwright.dev/python/)
 
-`sjtu_tennis_toolkit` 是面向上海交通大学“交我办”网球场预约页面的本地工具集，包含网页版空位监控器和定时抢场器。
+`sjtu_tennis_toolkit` 是面向上海交通大学“交我办”网球场预约页面的本地工具集。浏览器扩展和 Python 工具均提供空场监控和定时抢场。
 
 ## 浏览器插件（Chrome / Edge，Windows / Mac）
 
-新增 `extension/` 浏览器插件，在侧边栏中操作监控与定时抢场，复用当前浏览器的学校登录状态；无需安装 Python、Playwright 或本地服务。一次运行一种模式，关闭侧边栏后任务继续，浏览器和预约标签页需保持打开。
+扩展在浏览器侧边栏运行，复用当前浏览器的学校登录状态，无需安装 Python、Playwright 或本地服务。一次运行一种模式。关闭侧边栏后任务继续，运行期间请保持浏览器和预约标签页打开。
 
-加载 `extension/` 文件夹，或解压 `dist/sjtu-tennis-extension-1.0.7.zip` 后在浏览器扩展管理页“加载已解压的扩展程序”。完整安装步骤、功能说明与验证边界见 [插件说明](extension/README.md)，Chrome 商店上传见[发布说明](extension/CHROME_WEB_STORE.md)。旧版 Python 工具继续保留，以下为其安装和使用方式。
+- **从源码安装（Chrome / Edge）** 在 GitHub 仓库首页选择 **Code → Download ZIP**，解压后在浏览器扩展管理页加载其中的 `extension/` 文件夹。
+- **从 Chrome 网上应用店安装（Chrome）** 有安装权限的 Google 账号可以通过[商店页面](https://chromewebstore.google.com/detail/bmiackkadmpgoimbjlfaghdaicjknpkj)安装，后续由 Chrome 自动更新。
 
-## 工具一览
+手动安装和更新的完整步骤见[扩展说明](extension/README.md#安装与更新)。
+
+## Python 工具（Windows）
 
 | 工具 | 适用场景 | 主要行为 | 启动方式 |
 | --- | --- | --- | --- |
