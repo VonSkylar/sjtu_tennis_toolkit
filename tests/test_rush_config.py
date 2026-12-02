@@ -204,6 +204,19 @@ class RushConfigTest(unittest.TestCase):
         self.assertEqual(config.venue.key, "huxiaoming")
         self.assertEqual(config.release_time, dt.time(12, 0, 2))
         self.assertEqual(config.huxiaoming_court_scope, HUXIAOMING_COURT_SCOPE_OUTDOOR)
+        self.assertEqual(config.submit_mode, "api")
+
+    def test_parse_rush_config_submit_mode(self) -> None:
+        self.assertEqual(
+            parse_rush_config("19:00-20:00", "east", "1", submit_mode="页面点击").submit_mode,
+            "click",
+        )
+        self.assertEqual(
+            parse_rush_config("19:00-20:00", "east", "1", submit_mode="接口直连（推荐）").submit_mode,
+            "api",
+        )
+        with self.assertRaisesRegex(ValueError, "下单方式"):
+            parse_rush_config("19:00-20:00", "east", "1", submit_mode="unknown")
 
     def test_success_stops_before_later_time_slots(self) -> None:
         config = parse_rush_config(

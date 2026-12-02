@@ -38,6 +38,14 @@ HUXIAOMING_COURT_SCOPE_LABELS = {
     HUXIAOMING_COURT_SCOPE_ALL: "全部都要",
 }
 HUXIAOMING_COURT_SCOPE_OPTIONS = tuple(HUXIAOMING_COURT_SCOPE_LABELS.values())
+RUSH_SUBMIT_MODE_API = "api"
+RUSH_SUBMIT_MODE_CLICK = "click"
+DEFAULT_RUSH_SUBMIT_MODE = RUSH_SUBMIT_MODE_API
+RUSH_SUBMIT_MODE_LABELS = {
+    RUSH_SUBMIT_MODE_API: "接口直连（推荐）",
+    RUSH_SUBMIT_MODE_CLICK: "页面点击",
+}
+RUSH_SUBMIT_MODE_OPTIONS = tuple(RUSH_SUBMIT_MODE_LABELS.values())
 RUSH_TIME_NOT_SELECTED = "不选择"
 MAX_RUSH_TIME_SLOTS = BOOKING_RULES["maxRushTimeSlots"]
 ALL_TENNIS_COURTS = tuple(range(1, TENNIS_COURT_COUNT + 1))
@@ -113,6 +121,19 @@ def huxiaoming_court_scope_label(scope: str) -> str:
     return HUXIAOMING_COURT_SCOPE_LABELS[parse_huxiaoming_court_scope(scope)]
 
 
+def parse_rush_submit_mode(value: str) -> str:
+    normalized = value.strip()
+    if normalized in {RUSH_SUBMIT_MODE_API, "接口直连", RUSH_SUBMIT_MODE_LABELS[RUSH_SUBMIT_MODE_API]}:
+        return RUSH_SUBMIT_MODE_API
+    if normalized in {RUSH_SUBMIT_MODE_CLICK, RUSH_SUBMIT_MODE_LABELS[RUSH_SUBMIT_MODE_CLICK]}:
+        return RUSH_SUBMIT_MODE_CLICK
+    raise ValueError("下单方式必须选择：接口直连（推荐）或页面点击")
+
+
+def rush_submit_mode_label(mode: str) -> str:
+    return RUSH_SUBMIT_MODE_LABELS[parse_rush_submit_mode(mode)]
+
+
 def court_matches_monitor_scope(venue_key: str, court_text: str, config: MonitorConfig) -> bool:
     if venue_key != "huxiaoming" or config.huxiaoming_court_scope == HUXIAOMING_COURT_SCOPE_ALL:
         return True
@@ -137,6 +158,7 @@ def parse_rush_config(
     third_time_range_text: str = "",
     huxiaoming_court_scope: str = HUXIAOMING_COURT_SCOPE_ALL,
     time_range_texts: tuple[str, ...] | None = None,
+    submit_mode: str = DEFAULT_RUSH_SUBMIT_MODE,
 ) -> RushConfig:
     venue = parse_venues((venue_key,))[0]
     configured_times = time_range_texts or (
@@ -152,6 +174,7 @@ def parse_rush_config(
         allowed_text = ",".join(str(value) for value in allowed_courts)
         raise ValueError(f"场地号必须在当前场地范围内：{allowed_text}")
     release_time = parse_rush_start_time(release_time_text)
+    mode = parse_rush_submit_mode(submit_mode)
     return RushConfig(
         venue=venue,
         target_date=rush_target_date(now),
@@ -159,6 +182,7 @@ def parse_rush_config(
         preferred_court=court,
         release_time=release_time,
         huxiaoming_court_scope=court_scope,
+        submit_mode=mode,
     )
 
 
@@ -331,10 +355,11 @@ def rush_config_label(config: RushConfig) -> str:
     scope = ""
     if config.venue.key == "huxiaoming":
         scope = f"（{huxiaoming_court_scope_label(config.huxiaoming_court_scope)}）"
+    mode_label = rush_submit_mode_label(config.submit_mode)
     return (
         f"{config.venue.name}{scope} {config.target_date.isoformat()} "
         f"{time_ranges} 场地{config.preferred_court}，"
-        f"{config.release_time.strftime('%H:%M:%S')} 开始抢场"
+        f"{config.release_time.strftime('%H:%M:%S')} 开始抢场（{mode_label}）"
     )
 
 

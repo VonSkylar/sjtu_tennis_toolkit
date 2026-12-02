@@ -95,6 +95,11 @@ class RushBooker(VenueMonitor):
                     context.close()
                     return
 
+                self._prepare_before_release(context, page, config)
+                if self.stop_event.is_set():
+                    context.close()
+                    return
+
                 self._wait_for_release_time(config)
                 if self.stop_event.is_set():
                     context.close()
@@ -151,6 +156,9 @@ class RushBooker(VenueMonitor):
 
     def _ensure_rush_venue_page(self, page, config: RushConfig) -> None:
         self._ensure_booking_page(page, config.venue)
+
+    def _prepare_before_release(self, context, page, config: RushConfig) -> None:
+        """Optional hook for subclasses to warm up before waiting for release."""
 
     def _wait_for_release_time(self, config: RushConfig) -> None:
         release_at = rush_release_datetime(release_time=config.release_time)

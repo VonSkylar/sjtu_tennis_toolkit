@@ -6,11 +6,13 @@ from pathlib import Path
 from sjtu_tennis_toolkit.config import (
     DEFAULT_RUSH_HUXIAOMING_COURT_SCOPE,
     DEFAULT_RUSH_PREFERRED_COURT,
+    DEFAULT_RUSH_SUBMIT_MODE,
     DEFAULT_RUSH_TIME_RANGES,
     DEFAULT_RUSH_VENUE_KEY,
     HUXIAOMING_COURT_SCOPE_ALL,
     HUXIAOMING_COURT_SCOPE_INDOOR,
     HUXIAOMING_COURT_SCOPE_OUTDOOR,
+    RUSH_SUBMIT_MODE_CLICK,
 )
 from sjtu_tennis_toolkit.rush_state import (
     DEFAULT_RUSH_RELEASE_TIME_TEXT,
@@ -32,6 +34,7 @@ class NormalizeRushUiStateTest(unittest.TestCase):
         self.assertEqual(state.court, DEFAULT_RUSH_PREFERRED_COURT)
         self.assertEqual(state.release_time_text, DEFAULT_RUSH_RELEASE_TIME_TEXT)
         self.assertEqual(state.time_range_texts, DEFAULT_RUSH_TIME_RANGES)
+        self.assertEqual(state.submit_mode, DEFAULT_RUSH_SUBMIT_MODE)
 
     def test_valid_input_is_preserved_including_row_count(self) -> None:
         state = normalize_rush_ui_state(
@@ -111,7 +114,7 @@ class NormalizeRushUiStateTest(unittest.TestCase):
         )
         self.assertEqual(
             describe_rush_ui_state(state),
-            "胡晓明网球场（只要室内场） 场地6，19:00-20:00，12:00:00 开始抢场",
+            "胡晓明网球场（只要室内场） 场地6，19:00-20:00，12:00:00 开始抢场（接口直连（推荐））",
         )
 
 
@@ -136,6 +139,7 @@ class RushUiStateFileTest(unittest.TestCase):
             "11:59:58",
             ("20:00-21:00", "19:00-20:00", "18:00-19:00"),
             path=self.path,
+            submit_mode="页面点击",
         )
         state = load_rush_ui_state(self.path)
         self.assertEqual(state.venue_key, "huxiaoming")
@@ -146,6 +150,22 @@ class RushUiStateFileTest(unittest.TestCase):
             state.time_range_texts,
             ("20:00-21:00", "19:00-20:00", "18:00-19:00"),
         )
+        self.assertEqual(state.submit_mode, RUSH_SUBMIT_MODE_CLICK)
+
+    def test_legacy_state_without_submit_mode_defaults_to_api(self) -> None:
+        self.path.write_text(
+            json.dumps(
+                {
+                    "venue_key": "east",
+                    "court": 2,
+                    "release_time": "12:00:00",
+                    "time_ranges": ["19:00-20:00"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        state = load_rush_ui_state(self.path)
+        self.assertEqual(state.submit_mode, DEFAULT_RUSH_SUBMIT_MODE)
 
     def test_saved_payload_never_contains_a_date(self) -> None:
         save_rush_ui_state(path=self.path)

@@ -11,3 +11,13 @@ class BookingPageNotReady(RuntimeError):
 class RequestRateLimited(RuntimeError):
     """Raised when the school system reports daily request limit exceeded."""
     pass
+
+
+class RequestTooFrequent(RuntimeError):
+    """Raised when the school system reports requests are too frequent."""
+    pass
+
+
+class SessionExpired(RuntimeError):
+    """Raised when the school session cookie is missing or redirected to login."""
+    pass

@@ -8,12 +8,16 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 
+from sjtu_tennis_toolkit.browser.api_rusher import ApiRushBooker
 from sjtu_tennis_toolkit.browser.rusher import RushBooker
 from sjtu_tennis_toolkit.config import (
     ALL_TENNIS_COURTS,
     HUXIAOMING_COURT_SCOPE_LABELS,
     HUXIAOMING_COURT_SCOPE_OPTIONS,
     MAX_RUSH_TIME_SLOTS,
+    RUSH_SUBMIT_MODE_API,
+    RUSH_SUBMIT_MODE_LABELS,
+    RUSH_SUBMIT_MODE_OPTIONS,
     is_rush_start_allowed,
     load_rate_limit_cooldown,
     parse_rush_config,
@@ -74,6 +78,9 @@ class RushApp(tk.Tk):
             value=HUXIAOMING_COURT_SCOPE_LABELS[state.huxiaoming_court_scope]
         )
         self.court_var = tk.StringVar(value=str(state.court))
+        self.submit_mode_var = tk.StringVar(
+            value=RUSH_SUBMIT_MODE_LABELS[state.submit_mode]
+        )
         self.release_time_var = tk.StringVar(value=state.release_time_text)
         self.status_var = tk.StringVar(value="未开始")
 
@@ -143,8 +150,30 @@ class RushApp(tk.Tk):
             sticky="new",
         )
 
+        ttk.Label(form, text="下单方式").grid(
+            row=3,
+            column=0,
+            padx=(0, 8),
+            pady=6,
+            sticky="nw",
+        )
+        self.submit_mode_combo = ttk.Combobox(
+            form,
+            textvariable=self.submit_mode_var,
+            values=RUSH_SUBMIT_MODE_OPTIONS,
+            state="readonly",
+            width=18,
+        )
+        self.submit_mode_combo.grid(
+            row=3,
+            column=1,
+            padx=(0, 16),
+            pady=6,
+            sticky="new",
+        )
+
         time_panel = ttk.Frame(form)
-        time_panel.grid(row=2, column=2, columnspan=2, pady=6, sticky="nsew")
+        time_panel.grid(row=2, column=2, rowspan=2, columnspan=2, pady=6, sticky="nsew")
         time_panel.columnconfigure(0, weight=1)
 
         self.time_rows_frame = ttk.Frame(time_panel)
@@ -229,7 +258,12 @@ class RushApp(tk.Tk):
             return
 
         self.ordered = False
-        self.booker = RushBooker(self.current_config, self.events)
+        booker_cls = (
+            ApiRushBooker
+            if config.submit_mode == RUSH_SUBMIT_MODE_API
+            else RushBooker
+        )
+        self.booker = booker_cls(self.current_config, self.events)
         self.booker_thread = threading.Thread(target=self.booker.run, daemon=True)
         self.booker_thread.start()
 
@@ -253,6 +287,7 @@ class RushApp(tk.Tk):
             release_time_text=self.release_time_var.get(),
             huxiaoming_court_scope=self.huxiaoming_scope_var.get(),
             time_range_texts=tuple(var.get() for var in self.time_vars),
+            submit_mode=self.submit_mode_var.get(),
         )
 
     def stop_rush(self) -> None:
@@ -277,6 +312,7 @@ class RushApp(tk.Tk):
             HUXIAOMING_COURT_SCOPE_LABELS[state.huxiaoming_court_scope]
         )
         self.court_var.set(str(state.court))
+        self.submit_mode_var.set(RUSH_SUBMIT_MODE_LABELS[state.submit_mode])
         self.release_time_var.set(state.release_time_text)
         self.time_vars = [
             tk.StringVar(value=text) for text in state.time_range_texts
@@ -291,6 +327,7 @@ class RushApp(tk.Tk):
                 self.court_var.get(),
                 self.release_time_var.get(),
                 tuple(variable.get() for variable in self.time_vars),
+                submit_mode=self.submit_mode_var.get(),
             )
         except (ValueError, tk.TclError):
             # Never block closing the window because the form looked odd.
@@ -346,6 +383,7 @@ class RushApp(tk.Tk):
         self.date_entry.configure(state="readonly")
         self.venue_combo.configure(state=combo_state)
         self.court_combo.configure(state=combo_state)
+        self.submit_mode_combo.configure(state=combo_state)
         for combo in self.time_combos:
             combo.configure(state=combo_state)
         self.release_time_entry.configure(state=tk.NORMAL if enabled else tk.DISABLED)

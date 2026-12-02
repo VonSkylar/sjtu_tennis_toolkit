@@ -19,13 +19,16 @@ from sjtu_tennis_toolkit.config import (
     DEFAULT_RUSH_HUXIAOMING_COURT_SCOPE,
     DEFAULT_RUSH_PREFERRED_COURT,
     DEFAULT_RUSH_RELEASE_TIME_TEXT,
+    DEFAULT_RUSH_SUBMIT_MODE,
     DEFAULT_RUSH_TIME_RANGES,
     DEFAULT_RUSH_VENUE_KEY,
     HUXIAOMING_COURT_SCOPE_ALL,
     HUXIAOMING_COURT_SCOPE_LABELS,
     MAX_RUSH_TIME_SLOTS,
+    RUSH_SUBMIT_MODE_LABELS,
     parse_huxiaoming_court_scope,
     parse_rush_start_time,
+    parse_rush_submit_mode,
     rush_allowed_courts,
     rush_time_options,
 )
@@ -50,6 +53,7 @@ class RushUiState:
     court: int
     release_time_text: str
     time_range_texts: tuple[str, ...]
+    submit_mode: str = DEFAULT_RUSH_SUBMIT_MODE
 
 
 # ---------------------------------------------------------------------------
@@ -61,6 +65,7 @@ def normalize_rush_ui_state(
     court_text: object = None,
     release_time_text: object = None,
     time_range_texts: object = None,
+    submit_mode: object = None,
 ) -> RushUiState:
     """Coerce arbitrary input into a valid state, falling back field by field."""
     normalized_venue = _normalize_venue_key(venue_key)
@@ -77,6 +82,7 @@ def normalize_rush_ui_state(
         court=_normalize_court(court_text, allowed_courts),
         release_time_text=_normalize_release_time(release_time_text),
         time_range_texts=_normalize_time_ranges(time_range_texts),
+        submit_mode=_normalize_submit_mode(submit_mode),
     )
 
 
@@ -139,6 +145,15 @@ def _normalize_time_ranges(value: object) -> tuple[str, ...]:
     return tuple(selected)
 
 
+def _normalize_submit_mode(value: object) -> str:
+    if isinstance(value, str):
+        try:
+            return parse_rush_submit_mode(value)
+        except ValueError:
+            pass
+    return DEFAULT_RUSH_SUBMIT_MODE
+
+
 def describe_rush_ui_state(state: RushUiState) -> str:
     """Human readable one-line summary used in the log pane."""
     venue = VENUES_BY_KEY[state.venue_key].name
@@ -146,7 +161,8 @@ def describe_rush_ui_state(state: RushUiState) -> str:
     if state.venue_key == "huxiaoming":
         scope = f"（{HUXIAOMING_COURT_SCOPE_LABELS[state.huxiaoming_court_scope]}）"
     times = "、".join(state.time_range_texts)
-    return f"{venue}{scope} 场地{state.court}，{times}，{state.release_time_text} 开始抢场"
+    mode_label = RUSH_SUBMIT_MODE_LABELS[state.submit_mode]
+    return f"{venue}{scope} 场地{state.court}，{times}，{state.release_time_text} 开始抢场（{mode_label}）"
 
 
 # ---------------------------------------------------------------------------
@@ -167,6 +183,7 @@ def load_rush_ui_state(path: str | Path | None = None) -> RushUiState:
         raw.get("court"),
         raw.get("release_time"),
         raw.get("time_ranges"),
+        raw.get("submit_mode"),
     )
 
 
@@ -177,6 +194,7 @@ def save_rush_ui_state(
     release_time_text: object = None,
     time_range_texts: object = None,
     path: str | Path | None = None,
+    submit_mode: object = None,
 ) -> RushUiState:
     """Persist the current settings. Invalid values are normalized first.
 
@@ -189,6 +207,7 @@ def save_rush_ui_state(
         court_text,
         release_time_text,
         time_range_texts,
+        submit_mode,
     )
     payload = {
         "version": RUSH_STATE_VERSION,
@@ -197,6 +216,7 @@ def save_rush_ui_state(
         "court": state.court,
         "release_time": state.release_time_text,
         "time_ranges": list(state.time_range_texts),
+        "submit_mode": state.submit_mode,
     }
     target = Path(path) if path is not None else RUSH_STATE_FILE
     try:

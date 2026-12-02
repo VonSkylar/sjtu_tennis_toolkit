@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 
 
 def main() -> None:
@@ -14,9 +15,23 @@ def main() -> None:
         action="store_true",
         help="启动网页版抢场器",
     )
+    parser.add_argument(
+        "--api-probe",
+        action="store_true",
+        help="只读探测学校接口字段（不提交订单）",
+    )
+    parser.add_argument(
+        "--venue",
+        choices=("east", "huxiaoming"),
+        default="east",
+        help="配合 --api-probe 使用，指定探测场馆（默认 east）",
+    )
     args = parser.parse_args()
 
-    if args.rush:
+    if args.api_probe:
+        from sjtu_tennis_toolkit.api.probe import run_api_probe
+        sys.exit(run_api_probe(venue_key=args.venue))
+    elif args.rush:
         from sjtu_tennis_toolkit.gui.rush_app import main as rush_main
         rush_main()
     else:

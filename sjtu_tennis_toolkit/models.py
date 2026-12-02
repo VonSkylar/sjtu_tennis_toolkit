@@ -55,6 +55,7 @@ class RushConfig:
     preferred_court: int
     release_time: dt.time = dt.time(hour=EIGHTH_DAY_RELEASE_HOUR)
     huxiaoming_court_scope: str = "all"
+    submit_mode: str = "api"
 
 
 @dataclass(frozen=True)
