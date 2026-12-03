@@ -84,6 +84,8 @@ class ApiRushBooker(RushBooker):
         self._venue_id: str = ""
         self._motion_type: dict[str, Any] = {}
         self._log_path = log_path or RUSH_LOG_FILE
+        self._consecutive_server_errors = 0
+        self._fallback_reason: str | None = None
 
     def _read_or_create_device_id(self, page) -> str:
         return str(page.evaluate(_DEVICE_ID_JS))
@@ -91,7 +93,7 @@ class ApiRushBooker(RushBooker):
     def _prepare_before_release(self, context, page, config: RushConfig) -> None:
         self._api_page = page
         device_id = self._read_or_create_device_id(page)
-        client = SportsApiClient(context.request, device_id)
+        client = SportsApiClient(context.request, device_id, page=page)
         self._api_client = client
 
         while not self.stop_event.is_set() and is_rush_start_allowed(release_time=config.release_time):
@@ -195,6 +197,8 @@ class ApiRushBooker(RushBooker):
         url_id = _venue_url_id(config.venue.key)
         target_date_str = config.target_date.isoformat()
         date_id: str | None = None
+        self._consecutive_server_errors = 0
+        self._fallback_reason = None
 
         self.events.put(("log", f"{config.release_time.strftime('%H:%M:%S')} 到，开始接口直连轮询 {target_date_str}。"))
 
@@ -255,7 +259,10 @@ class ApiRushBooker(RushBooker):
                 if should_abort:
                     return None
                 if should_fallback:
-                    self.events.put(("log", "学校要求人工验证码，程序不会自动处理，正切回页面点击模式由你手动完成。"))
+                    if self._fallback_reason == "server_error":
+                        self.events.put(("log", "接口直连连续返回服务器错误，自动切换到页面点击模式"))
+                    else:
+                        self.events.put(("log", "学校要求人工验证码，程序不会自动处理，正切回页面点击模式由你手动完成。"))
                     try:
                         page.bring_to_front()
                     except Exception:
@@ -322,6 +329,7 @@ class ApiRushBooker(RushBooker):
                 self._append_rush_log(config, court, hour_text, result)
 
                 if result.kind == "success":
+                    self._consecutive_server_errors = 0
                     slot = Slot(
                         venue_key=config.venue.key,
                         venue=config.venue.name,
@@ -333,14 +341,18 @@ class ApiRushBooker(RushBooker):
                     return slot, False, False
 
                 if result.kind == "captcha":
+                    self._consecutive_server_errors = 0
+                    self._fallback_reason = "captcha"
                     return None, True, False
 
                 if result.kind == "profile":
+                    self._consecutive_server_errors = 0
                     self.events.put(("log", f"学校提示需完善个人信息（10001）：{result.msg}，抢场停止。"))
                     self._stop_automatically()
                     return None, False, True
 
                 if result.kind == "rate":
+                    self._consecutive_server_errors = 0
                     if "超过限制" in result.msg:
                         raise RequestRateLimited(f"学校系统提示：{result.msg}")
                     self.events.put(("log", f"提交触发频控（{result.msg}），等待 1 秒后继续。"))
@@ -348,9 +360,17 @@ class ApiRushBooker(RushBooker):
                         return None, False, True
                     return None, False, False
 
+                if result.code in (500, "500") or "服务器错误" in result.msg:
+                    self._consecutive_server_errors += 1
+                else:
+                    self._consecutive_server_errors = 0
+
                 self.events.put(
                     ("log", f"场地{court} {hour_text} 下单未成功（code={result.code}）：{result.msg}，尝试下一个。")
                 )
+                if self._consecutive_server_errors >= 3:
+                    self._fallback_reason = "server_error"
+                    return None, True, False
 
         return None, False, False
 

@@ -1,6 +1,7 @@
 import datetime as dt
 import unittest
 
+from sjtu_tennis_toolkit.api.crypto import js_json
 from sjtu_tennis_toolkit.api.payload import (
     build_order_payload,
     build_spaces,
@@ -113,6 +114,47 @@ class ApiPayloadTest(unittest.TestCase):
             classify_confirm_response({"code": 500, "msg": "该场地已被预订"}),
             "taken_or_other",
         )
+
+    def test_captured_real_pricelist_matches_browser_plaintext_format(self) -> None:
+        field = {
+            "fieldId": "ff686d7c-c846-4400-84ea-bae06ca9c5f4",
+            "fieldName": "场地6",
+            "fieldDetailStatus": "3",
+            "priceList": [
+                {
+                    "count": 1,
+                    "sign": "SIGN_PLACEHOLDER",
+                    "price": "7",
+                    "status": 0,
+                }
+            ]
+            + [{"count": 1, "sign": "SIGN_PLACEHOLDER", "price": "7", "status": -1}] * 14,
+        }
+        motion = {
+            "id": "19f69e5c-872f-4fbb-b9fe-70d6337c2d93",
+            "name": "网球",
+            "tension": "3",
+        }
+        spaces = build_spaces(field, 7)
+        payload = build_order_payload(
+            "0c6edc93-87ac-41b0-9895-6b66fda93fe5",
+            motion,
+            dt.date(2026, 12, 10),
+            spaces,
+        )
+        expected = (
+            '{"venTypeId":"19f69e5c-872f-4fbb-b9fe-70d6337c2d93",'
+            '"venueId":"0c6edc93-87ac-41b0-9895-6b66fda93fe5",'
+            '"fieldType":"网球",'
+            '"returnUrl":"https://sports.sjtu.edu.cn/#/paymentResult/1",'
+            '"scheduleDate":"2026-12-10",'
+            '"week":"4",'
+            '"spaces":[{"count":1,"sign":"SIGN_PLACEHOLDER","venuePrice":"7","status":1,'
+            '"scheduleTime":"07:00-08:00","subSitename":"场地6",'
+            '"subSiteId":"ff686d7c-c846-4400-84ea-bae06ca9c5f4","tensity":"3","venueNum":1}],'
+            '"tenSity":"非常紧张"}'
+        )
+        self.assertEqual(js_json(payload), expected)
 
 
 if __name__ == "__main__":

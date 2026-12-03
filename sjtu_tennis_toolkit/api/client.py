@@ -27,6 +27,50 @@ SCHOOL_ORIGIN = BOOKING_RULES["schoolOrigin"]
 DEFAULT_REFERER = f"{SCHOOL_ORIGIN}/pc/"
 DEFAULT_TIMEOUT_MS = 8000
 
+_PAGE_FETCH_JS = """async ({ url, headers, body, timeoutMs }) => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      method: "POST",
+      credentials: "include",
+      headers,
+      body,
+      signal: controller.signal,
+    });
+    const text = await resp.text();
+    const dateHeader = resp.headers.get("date") || "";
+    return {
+      status: resp.status,
+      url: resp.url,
+      text,
+      headers: dateHeader ? { date: dateHeader } : {},
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}"""
+
+
+class _FetchResponse:
+    """Adapter exposing ``APIResponse``-like attributes for ``page.evaluate`` fetch results."""
+
+    def __init__(
+        self,
+        *,
+        status: int,
+        url: str,
+        text_body: str,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.status = status
+        self.url = url
+        self._text = text_body
+        self.headers = headers or {}
+
+    def text(self) -> str:
+        return self._text
+
 
 @dataclass(frozen=True)
 class OrderResult:
@@ -47,10 +91,12 @@ class SportsApiClient:
         request_context: Any,
         device_id: str,
         *,
+        page: Any = None,
         base_url: str = SCHOOL_ORIGIN,
         timeout_ms: int = DEFAULT_TIMEOUT_MS,
     ) -> None:
         self._request = request_context
+        self._page = page
         self.device_id = device_id
         self.base_url = base_url.rstrip("/")
         self.timeout_ms = timeout_ms
@@ -132,7 +178,9 @@ class SportsApiClient:
         req_headers = self._base_headers({"Content-Type": "application/json;charset=utf-8"})
         if headers:
             req_headers.update(headers)
-        data = body if isinstance(body, str) else js_json(body)
+        raw_str = body if isinstance(body, str) else js_json(body)
+        # Send bytes so Playwright does not JSON-quote raw string payloads.
+        data = raw_str.encode("utf-8")
         response = self._request.post(
             f"{self.base_url}{path}",
             headers=req_headers,
@@ -194,15 +242,40 @@ class SportsApiClient:
         session_key = generate_session_key()
         timestamp_ms = str(int(time.time() * 1000))
         encrypted_body = aes_gcm_encrypt(js_json(payload_dict), session_key)
-        raw = self._post_json(
-            "/venue/personal/ConfirmOrder",
-            encrypted_body,
-            headers={
-                "sid": rsa_encrypt_b64(session_key),
-                "tim": rsa_encrypt_b64(timestamp_ms),
-            },
-            raise_on_frequent=False,
-        )
+        sid = rsa_encrypt_b64(session_key)
+        tim = rsa_encrypt_b64(timestamp_ms)
+
+        if self._page is not None:
+            fetch_result = self._page.evaluate(
+                _PAGE_FETCH_JS,
+                {
+                    "url": f"{self.base_url}/venue/personal/ConfirmOrder",
+                    "headers": {
+                        "Content-Type": "application/json;charset=UTF-8",
+                        "Accept": "application/json, text/plain, */*",
+                        "X-Device-Id": self.device_id,
+                        "sid": sid,
+                        "tim": tim,
+                    },
+                    "body": encrypted_body,
+                    "timeoutMs": self.timeout_ms,
+                },
+            )
+            response = _FetchResponse(
+                status=int(fetch_result.get("status") or 0),
+                url=str(fetch_result.get("url") or ""),
+                text_body=str(fetch_result.get("text") or ""),
+                headers=dict(fetch_result.get("headers") or {}),
+            )
+            raw = self._parse_json_response(response, raise_on_frequent=False)
+        else:
+            raw = self._post_json(
+                "/venue/personal/ConfirmOrder",
+                encrypted_body,
+                headers={"sid": sid, "tim": tim},
+                raise_on_frequent=False,
+            )
+
         return OrderResult(
             code=raw.get("code"),
             msg=str(raw.get("msg") or ""),
