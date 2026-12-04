@@ -21,6 +21,7 @@
       <section class="card"><div class="section-title"><h2>抢场设置</h2><span>按你的优先顺序尝试</span></div>
         <label class="field">场馆<select name="venue"><option value="huxiaoming">胡晓明网球场</option><option value="east">东区网球场</option></select></label>
         <div class="two-col"><label class="field">场地范围<select name="scope"><option value="indoor">只要室内场</option><option value="outdoor">只要室外场</option><option value="all">全部都要</option></select></label><label class="field">优先场地<select name="court"></select></label></div>
+        <label class="field">下单方式<select name="submitMode"><option value="api">接口直连（推荐）</option><option value="click">页面点击</option></select></label>
         <div class="two-col"><label class="field">开始抢场<input name="releaseTime" type="time" step="1" required></label><div class="target-date"><span>目标日期</span><strong id="target-date"></strong><small id="target-date-hint"></small></div></div>
         <div class="section-title time-title"><h3>时段优先级</h3><span>每次预约一小时</span></div><div id="time-rows"></div><button id="add-time" type="button" class="add-time">＋ 添加备选时段</button>
         <p class="hint" id="rush-window-hint"></p>

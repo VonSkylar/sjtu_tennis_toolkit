@@ -42,9 +42,19 @@ _DEVICE_ID_JS = """() => {
   }
   return id;
 }"""
-_PRE_RELEASE_CHECK_SECONDS = 30.0
-_DATE_POLL_INTERVAL_SECONDS = 0.4
-_GRID_POLL_INTERVAL_SECONDS = 0.4
+_API_RULES = BOOKING_RULES["api"]
+_POLL_MS = _API_RULES["pollIntervalsMs"]
+_PRE_RELEASE_CHECK_SECONDS = float(_POLL_MS["preReleaseCheckSeconds"])
+_DATE_POLL_INTERVAL_SECONDS = float(_POLL_MS["date"]) / 1000.0
+_GRID_POLL_INTERVAL_SECONDS = float(_POLL_MS["grid"]) / 1000.0
+_FREQUENT_WAIT_SECONDS = float(_POLL_MS["frequentWait"]) / 1000.0
+_SERVER_ERROR_CODES = tuple(_API_RULES["responseCodes"]["serverError"]) + tuple(
+    str(c) for c in _API_RULES["responseCodes"]["serverError"]
+)
+_SERVER_ERROR_KEYWORDS = tuple(_API_RULES["serverErrorKeywords"])
+_DAILY_KEYWORDS = tuple(_API_RULES["rateLimitKeywords"]["daily"])
+_CONSECUTIVE_SERVER_ERROR_LIMIT = int(_API_RULES["consecutiveServerErrorLimit"])
+_ORDER_DETAIL_ROUTE = str(_API_RULES["endpoints"]["orderDetailRoute"])
 
 
 def _venue_url_id(venue_key: str) -> str:
@@ -274,7 +284,7 @@ class ApiRushBooker(RushBooker):
                 raise
             except RequestTooFrequent as exc:
                 self.events.put(("log", f"{exc}，等待 1 秒后继续。"))
-                if self.stop_event.wait(1.0):
+                if self.stop_event.wait(_FREQUENT_WAIT_SECONDS):
                     return None
             except SessionExpired as exc:
                 self.events.put(("log", f"{exc}，尝试刷新页面恢复会话。"))
@@ -353,14 +363,16 @@ class ApiRushBooker(RushBooker):
 
                 if result.kind == "rate":
                     self._consecutive_server_errors = 0
-                    if "超过限制" in result.msg:
+                    if any(keyword in result.msg for keyword in _DAILY_KEYWORDS):
                         raise RequestRateLimited(f"学校系统提示：{result.msg}")
                     self.events.put(("log", f"提交触发频控（{result.msg}），等待 1 秒后继续。"))
-                    if self.stop_event.wait(1.0):
+                    if self.stop_event.wait(_FREQUENT_WAIT_SECONDS):
                         return None, False, True
                     return None, False, False
 
-                if result.code in (500, "500") or "服务器错误" in result.msg:
+                if result.code in _SERVER_ERROR_CODES or any(
+                    keyword in result.msg for keyword in _SERVER_ERROR_KEYWORDS
+                ):
                     self._consecutive_server_errors += 1
                 else:
                     self._consecutive_server_errors = 0
@@ -368,7 +380,7 @@ class ApiRushBooker(RushBooker):
                 self.events.put(
                     ("log", f"场地{court} {hour_text} 下单未成功（code={result.code}）：{result.msg}，尝试下一个。")
                 )
-                if self._consecutive_server_errors >= 3:
+                if self._consecutive_server_errors >= _CONSECUTIVE_SERVER_ERROR_LIMIT:
                     self._fallback_reason = "server_error"
                     return None, True, False
 
@@ -423,7 +435,7 @@ class ApiRushBooker(RushBooker):
                     order_id,
                 )
             page.goto(
-                f"{BOOKING_RULES['schoolOrigin']}/pc/#/orderDetails/0",
+                f"{BOOKING_RULES['schoolOrigin']}{_ORDER_DETAIL_ROUTE}",
                 wait_until="domcontentloaded",
                 timeout=12000,
             )

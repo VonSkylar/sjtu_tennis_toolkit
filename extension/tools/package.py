@@ -8,7 +8,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 EXT = ROOT / "extension"
 SHARED_RULES = ROOT / "sjtu_tennis_toolkit" / "booking_rules.json"
-FILES = ["manifest.json", "background.js", "controller.js", "booking-rules.js", "rules.js", "route.js", "probes.js", "content.js",
+FILES = ["manifest.json", "background.js", "controller.js", "booking-rules.js", "rules.js", "route.js", "probes.js", "api.js", "content.js",
          "sidepanel.html", "sidepanel.js", "sidepanel.css", "offscreen.html", "offscreen.js",
          "icons/icon16.png", "icons/icon48.png", "icons/icon128.png", "sounds/alert.wav"]
 INSTALL_DOCS = ["README.md", "VALIDATION.md", "PRIVACY.md", "CHROME_WEB_STORE.md"]
@@ -23,6 +23,24 @@ def sync_booking_rules():
     )
     if not target.exists() or target.read_text(encoding="utf-8") != source:
         target.write_text(source, encoding="utf-8", newline="\n")
+
+
+def sync_probes():
+    import sys
+
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from extension.tools import sync_probes as probes_sync
+
+    target = EXT / "probes.js"
+    source = probes_sync.generate()
+    if not target.exists() or target.read_text(encoding="utf-8") != source:
+        target.write_text(source, encoding="utf-8", newline="\n")
+
+
+def sync_all():
+    sync_booking_rules()
+    sync_probes()
 
 
 def package(*, store=False):
@@ -54,8 +72,11 @@ if __name__ == "__main__":
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--store", action="store_true", help="put the manifest at the ZIP root for store upload")
     action.add_argument("--sync-rules", action="store_true", help="refresh the shared rules in the unpacked extension")
+    action.add_argument("--sync-all", action="store_true", help="refresh both shared rules and probes in the unpacked extension")
     args = parser.parse_args()
-    if args.sync_rules:
+    if args.sync_all:
+        sync_all()
+    elif args.sync_rules:
         sync_booking_rules()
     else:
         package(store=args.store)

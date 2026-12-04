@@ -188,3 +188,54 @@ test("订单提交后的结果页不会被纠正回场馆或再次提交",async(
   const t=e.controller.task,id=t.tabs[e.rush.venue],url=SCHOOL+"/pc/#/orderDetails/1";e.tabs.get(id).url=url;
   await e.until(()=>!t.active);assert.equal(t.status,"success");assert.equal(e.tabs.get(id).url,url);assert.equal(e.submits,1);
 });
+test("接口直连抢场完成预热、30秒检查、下单并核实订单成功",async()=>{
+  const e=environment();await e.controller.start("rush",e.apiRush);
+  await e.until(()=>!e.controller.task.active);
+  assert.equal(e.controller.task.status,"success");
+  assert.equal(e.apiSubmits,1);
+  assert.equal(e.submits,0);
+  const actions=e.trace.map(x=>x.action);
+  assert.ok(actions.includes("api_warmup"));
+  assert.ok(actions.includes("api_check_user"));
+  assert.ok(actions.includes("api_dates"));
+  assert.ok(actions.includes("api_grid"));
+  assert.ok(actions.includes("api_submit"));
+  assert.ok(actions.includes("api_verify_order"));
+});
+test("接口直连遇验证码自动切回页面点击模式",async()=>{
+  const e=environment();
+  e.apiOutcomes=[{code:1002,msg:"captcha",responseKind:"captcha",serverError:false,dailyLimit:false}];
+  await e.controller.start("rush",e.apiRush);
+  await e.until(()=>!e.controller.task.active);
+  assert.equal(e.apiSubmits,1);
+  assert.equal(e.submits,1);
+  assert.equal(e.controller.task.status,"success");
+  assert.ok(e.controller.task.logs.some(x=>x.text.includes("人工验证码")));
+});
+test("接口直连连续三次 500 自动切回页面点击模式，非 500 失败清零计数",async()=>{
+  const err500={code:500,msg:"服务器错误，请联系管理员",responseKind:"taken_or_other",serverError:true,dailyLimit:false};
+  const taken={code:1,msg:"该场地已被预订",responseKind:"taken_or_other",serverError:false,dailyLimit:false};
+  const e=environment();
+  e.apiCandidates=[
+    {hour:"21:00",court:4,fieldId:"f4"},
+    {hour:"21:00",court:1,fieldId:"f1"},
+    {hour:"21:00",court:2,fieldId:"f2"},
+    {hour:"21:00",court:3,fieldId:"f3"},
+    {hour:"21:00",court:5,fieldId:"f5"},
+    {hour:"21:00",court:6,fieldId:"f6"},
+  ];
+  e.apiOutcomes=[err500,err500,taken,err500,err500,err500];
+  await e.controller.start("rush",e.apiRush);
+  await e.until(()=>!e.controller.task.active);
+  assert.equal(e.apiSubmits,6);
+  assert.equal(e.submits,1);
+  assert.equal(e.controller.task.status,"success");
+  assert.ok(e.controller.task.logs.some(x=>x.text.includes("连续返回服务器错误")));
+});
+test("接口直连遇到频繁提示等待一秒而不刷新标签页",async()=>{
+  const e=environment();e.frequent=1;
+  await e.controller.start("rush",e.apiRush);
+  await e.until(()=>!e.controller.task.active);
+  assert.equal(e.controller.task.status,"success");
+  assert.equal(e.trace.filter(x=>x.action==="reload").length,0);
+});

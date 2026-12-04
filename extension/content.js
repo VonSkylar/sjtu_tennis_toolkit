@@ -3,9 +3,10 @@
   "use strict";
   if(globalThis.__sjtuAgent) return;
   globalThis.__sjtuAgent=true;
-  const P=globalThis.SJTU_PROBES, docId=crypto.randomUUID();
+  const P=globalThis.SJTU_PROBES, API=globalThis.SJTU_API, docId=crypto.randomUUID();
   let binding=null, highest=0, busy=false,executing=null;
   let noticeCapture=null;
+  let lastApiFields=new Map();
   const cache=new Map();
   const orderActions=new Set(["select","open_order","accept","submit","result"]);
   const norm=s=>String(s||"").replace(/\s+/g,"").trim();
@@ -171,10 +172,38 @@
       }while(Date.now()<end);
       return {kind:"unknown",message:"提交后没有看到明确成功或失败提示，请核对学校订单"};
     }
-    if(h.kind!=="ready") return m.action==="submit"?{...h,clicked:false}:h;
+    if(m.action==="api_verify_order") return await API.verifyAndOpenOrder(m.orderId,m.targetDate);
+    if(h.kind!=="ready") return (m.action==="submit"||m.action==="api_submit")?{...h,clicked:false}:h;
     // Home recommendations contain both venue names. Only the appointment
     // route and its exact venue ID authorize scanning or booking actions.
     if(!globalThis.SJTU_ROUTE.matches(location.href,m.venueId)) return {kind:"wrong_venue",clicked:false};
+    if(m.action==="api_warmup") return await API.warmup(m.venueId);
+    if(m.action==="api_check_user") return await API.checkUser();
+    if(m.action==="api_dates") return await API.findDateId(m.venueId,m.motionTypeId,m.today,m.targetDate);
+    if(m.action==="api_grid") {
+      const res=await API.queryCandidates(m.motionTypeId,m.targetDate,m.apiVenueId,m.dateId,m.times,m.courts);
+      if(res.kind!=="ready") return res;
+      lastApiFields=new Map(res.fields.map(field=>[String(field.fieldId),field]));
+      return {kind:"ready",candidates:res.candidates};
+    }
+    if(m.action==="api_submit") {
+      if(binding.submitted) return {kind:"unknown",clicked:false,message:"当前页面已执行过提交，不重复操作"};
+      const field=lastApiFields.get(String(m.fieldId));
+      const hour=Number(String(m.slot.hour).slice(0,2));
+      if(!field||!API.slotAvailable(field,hour)) return {kind:"unavailable",clicked:false,message:"目标场次当前不可用"};
+      const spaces=API.buildSpaces(field,hour);
+      const payload=API.buildOrderPayload(m.apiVenueId,m.motionType,m.targetDate,spaces);
+      const permit=await chrome.runtime.sendMessage({type:"AUTHORIZE_SUBMIT",runId:m.runId,commandId:m.commandId,documentId:docId});
+      guard(m);if(!permit?.ok||!permit.data?.ok) throw Error("STALE_COMMAND");
+      binding.submitted=true;
+      const res=await API.confirmOrder(payload);
+      if(res.kind!=="ready") {
+        if(["login","daily_limit","frequent"].includes(res.kind)) binding.submitted=false;
+        return {...res,clicked:res.kind!=="login"};
+      }
+      if(res.responseKind!=="success") binding.submitted=false;
+      return {...res,clicked:true};
+    }
     if(m.action==="dates") return {kind:"ready",...P.dates(args({labels:labels(m.date).map(norm),readyCount:globalThis.SJTU_BOOKING_RULES.dateTabReadyCount}))};
     if(m.action==="scan") {
       if(!await selectDate(m.date,m)) return {kind:"not_open",message:`${m.date} 尚未出现在日期条`};
@@ -247,7 +276,7 @@
     if(m.type==="AGENT_HELLO") {respond({ok:true,documentId:docId,url:location.href,health:health()});return;}
     if(m.type==="AGENT_CANCEL") {if(binding?.id===m.runId) {binding.cancelled=true;stopNoticeCapture();}respond({ok:true});return;}
     if(m.type==="AGENT_BIND") {
-      if(binding?.id!==m.runId) {stopNoticeCapture();binding={id:m.runId,deadline:m.deadline,cancelled:false,submitted:false};highest=0;cache.clear();}
+      if(binding?.id!==m.runId) {stopNoticeCapture();lastApiFields.clear();binding={id:m.runId,deadline:m.deadline,cancelled:false,submitted:false};highest=0;cache.clear();}
       respond({ok:true,documentId:docId});return;
     }
     if(m.type!=="AGENT_COMMAND") return;

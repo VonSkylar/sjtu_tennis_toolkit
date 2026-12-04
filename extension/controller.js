@@ -1,4 +1,4 @@
-import {SCHOOL,VENUES,RUSH_DEFAULTS,monitorDefaults,defaultDateText,validateConfig,chinaTime,chinaDate,cooldownUntil,courtOrder,filterSlots,slotKey,slotText,autoOrderCandidate,taskExpired,isVenueUrl} from "./rules.js";
+import {SCHOOL,VENUES,RUSH_DEFAULTS,DEFAULT_SUBMIT_MODE,API_CONFIG,monitorDefaults,defaultDateText,validateConfig,chinaTime,chinaDate,cooldownUntil,courtOrder,filterSlots,slotKey,slotText,autoOrderCandidate,taskExpired,isVenueUrl} from "./rules.js";
 
 const clone=value=>structuredClone(value);
 const uid=()=>crypto.randomUUID();
@@ -26,6 +26,10 @@ export class Controller {
             const {dates}=config,last=dates.at(-1);
             saved.useDefaultDates=(dates.length===7||dates.length===8)
               &&saved.dateText===`${dates[0]}~${last}`&&last<chinaDate(now);
+            migrated=true;
+          }
+          if(mode==="rush"&&!saved.submitMode) {
+            saved.submitMode=DEFAULT_SUBMIT_MODE;
             migrated=true;
           }
         } catch {this.settings[mode]=defaults[mode];}
@@ -78,7 +82,8 @@ export class Controller {
     this.starting=true;
     try {
     await this.save(mode,raw);await this.stopAlarm();
-    const t={id:uid(),mode,config,active:true,status:"preparing",message:"准备预约页面",phase:"prepare",tabs:{},cursor:{},roundIndex:0,roundSlots:[],roundChecked:[],roundMisses:0,seq:0,revision:0,logs:[],slots:[],attempt:null,attempts:{},autoHalted:false,alarming:false,nextAt:this.now(),createdAt:this.now(),lastCheck:null};
+    const rushExtra=mode==="rush"?{apiMode:config.submitMode==="api",apiState:null,apiCandidates:[],apiCandidateIndex:0,apiServerErrors:0,apiPreChecked:false}:{};
+    const t={id:uid(),mode,config,active:true,status:"preparing",message:"准备预约页面",phase:"prepare",tabs:{},cursor:{},roundIndex:0,roundSlots:[],roundChecked:[],roundMisses:0,seq:0,revision:0,logs:[],slots:[],attempt:null,attempts:{},autoHalted:false,alarming:false,nextAt:this.now(),createdAt:this.now(),lastCheck:null,...rushExtra};
     this.task=t;this.log(t,`开始${mode==="rush"?"定时抢场":"空场监控"}，所有日期和时间均为北京时间`);
     await this.persist(t);this.schedule(t.nextAt);return this.snapshot();
     }finally {this.starting=false;}
@@ -114,13 +119,15 @@ export class Controller {
     const t=this.task;if(t?.active&&Object.values(t.tabs).includes(sender.tab?.id)&&t.status!=="manual") {
       // React to post-login / SPA routing immediately, but never shorten a
       // mandatory cooldown or redirect a potentially submitted order's result.
-      if(t.phase!=="recover"&&t.attempt?.stage!=="result") {t.routeDirty=true;t.nextAt=this.now();await this.persist(t);}
+      if(t.phase!=="recover"&&t.attempt?.stage!=="result"&&t.attempt?.stage!=="api_result") {t.routeDirty=true;t.nextAt=this.now();await this.persist(t);}
       this.schedule(t.nextAt||this.now());
     }
   }
   async authorize(m,sender) {
     await this.init();const t=this.task,p=t?.pending;
-    if(!t?.active||t.id!==m.runId||!t.attempt||t.attempt.stage!=="result"||t.autoHalted||taskExpired(t,this.now())||sender.frameId!==0||p?.tabId!==sender.tab?.id||p.commandId!==m.commandId||p.documentId!==m.documentId||p.action!=="submit"||p.authorized) return {ok:false};
+    const validStage=t?.attempt?.stage==="result"||t?.attempt?.stage==="api_result";
+    const validAction=p?.action==="submit"||p?.action==="api_submit";
+    if(!t?.active||t.id!==m.runId||!t.attempt||!validStage||t.autoHalted||taskExpired(t,this.now())||sender.frameId!==0||p?.tabId!==sender.tab?.id||p.commandId!==m.commandId||p.documentId!==m.documentId||!validAction||p.authorized) return {ok:false};
     p.authorized=true;await this.persist(t);return {ok:this.alive(t)};
   }
   async agentWait(m,sender) {
@@ -156,7 +163,7 @@ export class Controller {
     this.check(t);const tabId=await this.ensureTab(t,key);let hello;
     try {hello=await this.send(tabId,{type:"AGENT_HELLO"});}catch {return {kind:"loading",message:"等待学校页面加载或完成登录"};}
     this.check(t);
-    if(action!=="result"&&(hello.health?.kind||"ready")==="ready"&&!isVenueUrl(hello.url,key)) return {kind:"wrong_venue",clicked:false};
+    if(action!=="result"&&action!=="api_verify_order"&&(hello.health?.kind||"ready")==="ready"&&!isVenueUrl(hello.url,key)) return {kind:"wrong_venue",clicked:false};
     await this.send(tabId,{type:"AGENT_BIND",runId:t.id,deadline:t.mode==="rush"?t.config.deadline:null});this.check(t);
     const seq=++t.seq,commandId=`${t.id}:${seq}`;
     t.pending={action,tabId,commandId,documentId:hello.documentId,authorized:false};await this.persist(t);this.check(t);
@@ -220,6 +227,9 @@ export class Controller {
     if(result.kind==="manual") {t.status="manual";t.message=result.message;this.log(t,result.message);t.nextAt=this.now()+30000;await this.notify(t,result.message,false);return false;}
     if(result.kind==="login") {t.status="login";t.message="请在学校页面完成登录，成功后自动继续";if(t.phase!=="prepare") {t.resumePhase=t.phase;t.phase="prepare";}if(t.mode==="monitor"&&!t.attempt) {this.resetRound(t);t.slots=[];}t.nextAt=this.now()+1500;return false;}
     if(result.kind==="frequent") {
+      if(t.mode==="rush"&&t.apiMode) {
+        this.log(t,result.message);t.status="running";t.message="请求频繁，等待一秒后重试";t.nextAt=this.now()+API_CONFIG.pollIntervalsMs.frequentWait;return false;
+      }
       this.log(t,result.message);t.recover={key,phase:t.phase};t.phase="recover";t.status="running";t.message="请求频繁，等待一秒后刷新";t.nextAt=this.now()+1000;return false;
     }
     if(result.kind==="loading") {t.message=result.message||"等待学校页面加载";t.nextAt=this.now()+500;return false;}
@@ -230,30 +240,33 @@ export class Controller {
     if(t.nextAt>this.now()) {this.schedule(t.nextAt);return;}
     this.busy=true;
     try {
-      if(taskExpired(t,this.now())&&t.attempt?.stage!=="result") {await this.finish(t,"expired","抢场窗口已结束");return;}
+      const inResult=t.attempt?.stage==="result"||t.attempt?.stage==="api_result";
+      if(taskExpired(t,this.now())&&!inResult) {await this.finish(t,"expired","抢场窗口已结束");return;}
       if(t.status==="manual") {
-        if(taskExpired(t,this.now())&&t.attempt?.stage==="result") {await this.unknown(t,"验证未完成且抢场窗口已结束，请核对学校订单");return;}
+        if(taskExpired(t,this.now())&&inResult) {await this.unknown(t,"验证未完成且抢场窗口已结束，请核对学校订单");return;}
         t.nextAt=this.now()+30000;return;
       }
       t.nextAt=this.now()+100;
-      if(t.routeDirty&&t.phase!=="prepare"&&t.phase!=="recover"&&t.attempt?.stage!=="result") {
+      if(t.routeDirty&&t.phase!=="prepare"&&t.phase!=="recover"&&!inResult) {
         if(!await this.ensureBookingPages(t)) return;
         t.routeDirty=false;
       }
       if(t.phase==="prepare") await this.prepare(t);
       else if(t.phase==="recover") {const {key,phase}=t.recover;this.check(t);await this.api.tabs.reload(t.tabs[key]);this.check(t);t.phase=phase;t.nextAt=this.now()+400;}
       else if(t.phase==="attempt") await this.orderStep(t);
+      else if(t.attempt?.stage==="api_result") await this.unknown(t,"接口提交期间后台重启，请核对学校订单");
       else if(t.mode==="monitor") await this.monitorStep(t);
       else await this.rushStep(t);
     }catch(error) {
       if(this.alive(t)&&error.message!=="CANCELLED") {
-        if(t.attempt?.stage==="result") await this.unknown(t,"提交期间页面连接中断，请核对学校订单");
+        if(t.attempt?.stage==="result"||t.attempt?.stage==="api_result") await this.unknown(t,"提交期间页面连接中断，请核对学校订单");
         else {this.log(t,`本步未完成：${error.message}`);t.message=error.message;t.nextAt=this.now()+1000;}
       }
     }finally {
       this.busy=false;
       if(this.task===t) {
-        if(t.routeDirty&&t.phase!=="recover"&&t.status!=="manual"&&t.attempt?.stage!=="result"&&t.nextAt>this.now()+1500) t.nextAt=this.now();
+        const inResult=t.attempt?.stage==="result"||t.attempt?.stage==="api_result";
+        if(t.routeDirty&&t.phase!=="recover"&&t.status!=="manual"&&!inResult&&t.nextAt>this.now()+1500) t.nextAt=this.now();
         await this.persist(t);
       }
       if(this.task?.active) this.schedule(this.task.nextAt);
@@ -268,6 +281,15 @@ export class Controller {
   }
   async prepare(t) {
     if(!await this.ensureBookingPages(t)) return;
+    if(t.mode==="rush"&&t.apiMode&&!t.apiState) {
+      const res=await this.call(t,t.config.venue,"api_warmup");
+      if(!await this.health(t,res,t.config.venue)) return;
+      t.apiState={venueId:res.venueId,motionType:res.motionType,dateId:null};
+      const offsetNote=Number.isFinite(res.clockOffsetSeconds)
+        ? `，本机与服务器时差约 ${res.clockOffsetSeconds>=0?"+":""}${res.clockOffsetSeconds.toFixed(1)} 秒`
+        : "";
+      this.log(t,`接口直连预热完成：${VENUES[t.config.venue].name} / ${res.motionType.name}${offsetNote}`);
+    }
     t.routeDirty=false;
     t.status="running";t.message="预约页面已就绪";
     t.phase=t.resumePhase||(t.mode==="monitor"?"monitor":"wait");delete t.resumePhase;
@@ -305,11 +327,64 @@ export class Controller {
     const c=t.config,key=c.venue;
     if(t.phase==="wait") {
       const remaining=c.releaseAt-this.now();
-      if(remaining>0) {t.status="waiting";t.message=`等待 ${c.releaseTime} 放场`;
+      if(remaining>0) {
+        t.status="waiting";t.message=`等待 ${c.releaseTime} 放场`;
+        const preCheckMs=API_CONFIG.pollIntervalsMs.preReleaseCheckSeconds*1000;
+        if(t.apiMode&&!t.apiPreChecked) {
+          if(remaining<=preCheckMs) {
+            t.apiPreChecked=true;
+            const checkRes=await this.call(t,key,"api_check_user");
+            if(!await this.health(t,checkRes,key)) {
+              if(t.phase==="prepare") {
+                t.resumePhase="wait";
+                await this.api.tabs.reload(t.tabs[key]).catch(()=>{});
+              }
+              return;
+            }
+            this.log(t,"放场前 30 秒登录态检查正常");
+          } else {
+            t.nextAt=c.releaseAt-preCheckMs;
+            return;
+          }
+        }
         // Long waits sleep normally. Only the final 20 seconds use short steps.
         t.nextAt=remaining>25000?c.releaseAt-20000:Math.min(c.releaseAt,this.now()+1000);return;
       }
-      t.status="running";t.phase="reload";t.timeIndex=0;t.courtIndex=0;return;
+      t.status="running";
+      if(t.apiMode) {
+        t.phase=t.apiState?.dateId?"api_grid":"api_dates";
+        t.apiCandidates=[];t.apiCandidateIndex=0;
+      } else {
+        t.phase="reload";t.timeIndex=0;t.courtIndex=0;
+      }
+      return;
+    }
+    if(t.phase==="api_dates") {
+      if(!t.apiState) {t.phase="prepare";t.resumePhase="api_dates";return;}
+      const res=await this.call(t,key,"api_dates",{motionTypeId:t.apiState.motionType.id,today:chinaDate(this.now()),targetDate:c.targetDate});
+      if(!await this.health(t,res,key)) return;
+      if(!res.found) {
+        this.log(t,`目标日期 ${c.targetDate} 暂未出现在开放列表中，继续轮询`);
+        t.nextAt=this.now()+API_CONFIG.pollIntervalsMs.date;return;
+      }
+      t.apiState.dateId=res.dateId;
+      this.log(t,`已获取目标日期 ${c.targetDate} 的 dateId，开始查询空场`);
+      t.phase="api_grid";t.nextAt=this.now();return;
+    }
+    if(t.phase==="api_grid") {
+      if(!t.apiState?.dateId) {t.phase="api_dates";return;}
+      if(t.apiCandidateIndex<t.apiCandidates.length) {
+        await this.apiSubmitStep(t,t.apiCandidates[t.apiCandidateIndex]);return;
+      }
+      const courts=courtOrder(key,c.scope,c.court);
+      const res=await this.call(t,key,"api_grid",{motionTypeId:t.apiState.motionType.id,targetDate:c.targetDate,apiVenueId:t.apiState.venueId,dateId:t.apiState.dateId,times:c.times,courts});
+      if(!await this.health(t,res,key)) return;
+      t.apiCandidates=res.candidates||[];t.apiCandidateIndex=0;
+      if(!t.apiCandidates.length) {
+        t.message="暂无符合条件的空场，继续轮询";
+        t.nextAt=this.now()+API_CONFIG.pollIntervalsMs.grid;return;
+      }
+      await this.apiSubmitStep(t,t.apiCandidates[0]);return;
     }
     if(t.phase==="reload") {
       this.log(t,"刷新预约页面，检查目标日期");t.phase="dates";t.reloadAt=this.now();await this.persist(t);this.check(t);
@@ -332,6 +407,67 @@ export class Controller {
       if(!result.ready) {t.message=result.reason||"等待场地图加载";t.nextAt=this.now()+200;return;}
       this.beginAttempt(t,{venue:key,date:c.targetDate,hour,court:`场地${courts[t.courtIndex]}`});return;
     }
+  }
+  async switchToClickMode(t,key) {
+    t.apiMode=false;t.phase="reload";t.timeIndex=0;t.courtIndex=0;
+    t.attempt=null;t.apiCandidates=[];t.apiCandidateIndex=0;t.nextAt=this.now();
+    await this.api.tabs.update(t.tabs[key],{active:true}).catch(()=>{});
+  }
+  async apiSubmitStep(t,candidate) {
+    const c=t.config,key=c.venue;
+    const slot={venue:key,date:c.targetDate,hour:candidate.hour,court:`场地${candidate.court}`};
+    t.attempt={slot,stage:"api_result",createdAt:this.now(),stepAt:this.now()};
+    t.message=`接口提交下单：${slotText(slot)}`;
+    this.log(t,t.message);
+    await this.persist(t);this.check(t);
+    const res=await this.call(t,key,"api_submit",{slot,fieldId:candidate.fieldId,targetDate:c.targetDate,apiVenueId:t.apiState.venueId,motionType:t.apiState.motionType});
+    t.attempt=null;
+    if(res.kind==="loading") {await this.unknown(t,"接口提交期间页面连接中断，请核对学校订单");return;}
+    if(res.kind==="unavailable") {
+      this.log(t,`${slot.court} ${slot.hour} 当前不可用，尝试下一个`);
+      t.apiCandidateIndex++;t.nextAt=this.now();return;
+    }
+    if(!await this.health(t,res,key)) return;
+    if(res.responseKind==="success") {
+      t.apiServerErrors=0;t.autoHalted=true;
+      const verify=await this.call(t,key,"api_verify_order",{orderId:res.data,targetDate:c.targetDate}).catch(()=>null);
+      await this.api.tabs.update(t.tabs[key],{active:true}).catch(()=>{});
+      const orderId=String(res.data||"").trim();
+      const msg=verify?.verified
+        ? `已核实抢场成功（订单号 ${orderId}，状态 ${verify.orderState||"已生成"}）：${slotText(slot)}，请尽快付款`
+        : `接口返回成功、订单号 ${orderId||"未知"}，请到我的订单确认并及时付款`;
+      await this.finish(t,"success",msg);
+      await this.notify(t,msg);
+      return;
+    }
+    if(res.responseKind==="captcha") {
+      t.apiServerErrors=0;
+      this.log(t,"学校要求人工验证码，程序不会自动处理，正切回页面点击模式由你手动完成");
+      await this.switchToClickMode(t,key);
+      return;
+    }
+    if(res.responseKind==="profile") {
+      t.apiServerErrors=0;
+      await this.finish(t,"failed",`学校提示需完善个人信息（10001）：${res.msg||""}`);
+      return;
+    }
+    if(res.responseKind==="rate") {
+      t.apiServerErrors=0;
+      if(res.dailyLimit) {await this.health(t,{kind:"daily_limit",message:res.msg},key);return;}
+      this.log(t,`提交触发频控（${res.msg}），等待 1 秒后继续`);
+      t.apiCandidates=[];t.apiCandidateIndex=0;t.nextAt=this.now()+API_CONFIG.pollIntervalsMs.frequentWait;
+      return;
+    }
+    if(res.serverError) t.apiServerErrors=(t.apiServerErrors||0)+1;
+    else t.apiServerErrors=0;
+    this.log(t,`${slot.court} ${slot.hour} 下单未成功（code=${res.code}）：${res.msg}，尝试下一个`);
+    if(t.apiServerErrors>=API_CONFIG.consecutiveServerErrorLimit) {
+      this.log(t,"接口直连连续返回服务器错误，自动切换到页面点击模式");
+      await this.switchToClickMode(t,key);
+      return;
+    }
+    t.apiCandidateIndex++;
+    t.nextAt=t.apiCandidateIndex<t.apiCandidates.length?this.now():this.now()+API_CONFIG.pollIntervalsMs.grid;
   }
   async rejectAttempt(t,message) {
     this.log(t,message);t.attempt=null;

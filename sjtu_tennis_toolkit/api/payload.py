@@ -7,16 +7,24 @@ import datetime as dt
 import json
 from typing import Any
 
-from sjtu_tennis_toolkit.api.crypto import js_json
 from sjtu_tennis_toolkit.constants import BOOKING_RULES, CLOSE_HOUR, OPEN_HOUR
 
+_API_RULES = BOOKING_RULES["api"]
 TENSION_LABELS: dict[int, str] = {
-    0: "正常",
-    1: "紧张",
-    2: "很紧张",
-    3: "非常紧张",
-    4: "很紧张(签退)",
+    int(k): v for k, v in _API_RULES["tensionLabels"].items()
 }
+_RESPONSE_CODES = _API_RULES["responseCodes"]
+_SUCCESS_CODES = tuple(_RESPONSE_CODES["success"]) + tuple(str(c) for c in _RESPONSE_CODES["success"])
+_CAPTCHA_CODES = tuple(_RESPONSE_CODES["captcha"]) + tuple(str(c) for c in _RESPONSE_CODES["captcha"])
+_PROFILE_CODES = tuple(_RESPONSE_CODES["profile"]) + tuple(str(c) for c in _RESPONSE_CODES["profile"])
+_RATE_KEYWORDS = tuple(
+    _API_RULES["rateLimitKeywords"]["frequent"] + _API_RULES["rateLimitKeywords"]["daily"]
+)
+
+
+def js_json(obj: Any) -> str:
+    """Serialize *obj* identically to ``JSON.stringify`` without whitespace."""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
 def pick_motion_type(venue_data: dict[str, Any]) -> dict[str, Any]:
@@ -104,7 +112,7 @@ def build_order_payload(
         "venTypeId": motion_type["id"],
         "venueId": venue_id,
         "fieldType": motion_type["name"],
-        "returnUrl": f"{BOOKING_RULES['schoolOrigin']}/#/paymentResult/1",
+        "returnUrl": f"{BOOKING_RULES['schoolOrigin']}{_API_RULES['endpoints']['returnUrlPath']}",
         "scheduleDate": target_date.isoformat(),
         "week": str(target_date.isoweekday() % 7),
         "spaces": spaces,
@@ -121,12 +129,12 @@ def classify_confirm_response(payload: dict[str, Any]) -> str:
     code = payload.get("code")
     msg = str(payload.get("msg") or "")
 
-    if code in (0, "0"):
+    if code in _SUCCESS_CODES:
         return "success"
-    if code in (1002, "1002", 1003, "1003"):
+    if code in _CAPTCHA_CODES:
         return "captcha"
-    if code in (10001, "10001"):
+    if code in _PROFILE_CODES:
         return "profile"
-    if "频繁" in msg or "超过限制" in msg:
+    if any(keyword in msg for keyword in _RATE_KEYWORDS):
         return "rate"
     return "taken_or_other"

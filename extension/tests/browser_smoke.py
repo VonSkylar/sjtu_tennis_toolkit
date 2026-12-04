@@ -17,7 +17,9 @@ OUT.mkdir(parents=True, exist_ok=True)
 
 def run():
     events, errors, checks = [], [], []
+    api_requests = []
     config = {"outcome": "success", "multiple": False}
+    api_mock = {"enabled": False, "target_date": ""}
     def checked(label, condition):
         if not condition:
             raise AssertionError(label)
@@ -33,7 +35,43 @@ def run():
             page.on("console", lambda msg: events.append(json.loads(msg.text[8:])) if msg.text.startswith("FIXTURE:") else None)
             page.on("pageerror", lambda error: errors.append(error.stack))
         context.on("page", observe)
-        context.route("https://sports.sjtu.edu.cn/**", lambda route: route.fulfill(status=200, content_type="text/html", body=FIXTURE.replace("__FIXTURE_CONFIG__", json.dumps(config))))
+        def handle_school_route(route):
+            req = route.request
+            url = req.url
+            if api_mock["enabled"]:
+                if "/system/user/currentUser" in url:
+                    api_requests.append({"path": "currentUser"})
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "data": {"userId": "u-1", "userType": "01"}}))
+                    return
+                if "/manage/venue/queryVenueById" in url:
+                    api_requests.append({"path": "venueInfo"})
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "data": {"venueId": "3466293b-a7d8-45be-a918-8526e3bed4c5", "motionTypes": [{"id": "mt-tennis", "name": "网球", "tension": "3"}]}}))
+                    return
+                if "/manage/fieldDetail/queryFieldReserveSituationIsFull" in url:
+                    api_requests.append({"path": "dateList"})
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "data": [{"date": api_mock["target_date"], "dateId": "d-smoke-1"}]}))
+                    return
+                if "/manage/fieldDetail/queryFieldSituation" in url:
+                    api_requests.append({"path": "fieldSituation"})
+                    price_list = [{"count": 1, "sign": "s", "price": "7", "status": -1} for _ in range(15)]
+                    price_list[14] = {"count": 1, "sign": "s", "price": "7", "status": 0}
+                    fields = [{"fieldId": f"f-{i}", "fieldName": f"场地{i}", "fieldDetailStatus": "3", "priceList": price_list} for i in range(1, 9)]
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "data": fields}))
+                    return
+                if "/venue/personal/ConfirmOrder" in url:
+                    api_requests.append({
+                        "path": "confirmOrder",
+                        "headers": dict(req.headers),
+                        "post_data": req.post_data,
+                    })
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "msg": "操作成功", "data": "ord-smoke-1"}))
+                    return
+                if "/venue/personal/personalOrderDetail" in url:
+                    api_requests.append({"path": "orderDetail"})
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "data": {"orderstateid": "0", "space": [{"scheduleDate": api_mock["target_date"]}]}}))
+                    return
+            route.fulfill(status=200, content_type="text/html", body=FIXTURE.replace("__FIXTURE_CONFIG__", json.dumps(config)))
+        context.route("https://sports.sjtu.edu.cn/**", handle_school_route)
         workers = context.service_workers
         worker = workers[0] if workers else context.wait_for_event("serviceworker")
         extension_id = worker.url.split("/")[2]
@@ -106,6 +144,7 @@ def run():
                 panel.input_value('#rush-form [name=venue]') == "east"
                 and panel.input_value('#rush-form [name=scope]') == "all"
                 and panel.input_value('#rush-form [name=court]') == "4"
+                and panel.input_value('#rush-form [name=submitMode]') == "api"
                 and panel.input_value('#rush-form [name=releaseTime]') in ("12:00", "12:00:00"))
         panel.screenshot(path=str(OUT / "rush-520.png"), full_page=True)
         panel.set_viewport_size({"width": 320, "height": 1100})
@@ -224,7 +263,8 @@ def run():
         east.goto(panel.evaluate("async () => (await import('./rules.js')).VENUES.east.url"))
         events.clear()
         panel.click("#mode-rush")
-        rush = state()["settings"]["rush"]
+        panel.select_option('#rush-form [name=submitMode]', "click")
+        rush = wait_for(lambda s: s["settings"]["rush"]["submitMode"] == "click")["settings"]["rush"]
         rush["releaseTime"] = panel.evaluate("async()=>{const r=await import('./rules.js');return r.chinaTime(Date.now()+4000)}")
         send("START", mode="rush", config=rush)
         panel.wait_for_function("() => Array.from(document.querySelectorAll('.move-time')).every(button => button.disabled)")
@@ -242,6 +282,7 @@ def run():
                       rushSlots=[{"hour": 21, "court": 4}, {"hour": 21, "court": 1}, {"hour": 20, "court": 4}])
         events.clear()
         rush = state()["settings"]["rush"]
+        rush["submitMode"] = "click"
         rush["releaseTime"] = panel.evaluate("async()=>{const r=await import('./rules.js');return r.chinaTime(Date.now()+4000)}")
         send("START", mode="rush", config=rush)
         result = wait_for(lambda s: not s["task"]["active"] or s["task"]["status"] == "manual", timeout=30)["task"]
@@ -259,6 +300,30 @@ def run():
         send("STOP_ALARM")
         config.pop("rejectedHour")
         config.pop("requireDeselection")
+        # Exercise API rush mode end-to-end inside the real Chrome extension.
+        import base64
+        api_requests.clear()
+        api_mock.update(enabled=True, target_date=panel.evaluate("async()=>(await import('./rules.js')).rushTargetDate()"))
+        east.goto(panel.evaluate("async () => (await import('./rules.js')).VENUES.east.url"))
+        panel.select_option('#rush-form [name=submitMode]', "api")
+        api_rush = wait_for(lambda s: s["settings"]["rush"]["submitMode"] == "api")["settings"]["rush"]
+        api_rush["releaseTime"] = panel.evaluate("async()=>{const r=await import('./rules.js');return r.chinaTime(Date.now()+2000)}")
+        send("START", mode="rush", config=api_rush)
+        api_result = wait_for(lambda s: not s["task"]["active"], timeout=30)["task"]
+        checked("api rush succeeds through real extension WebCrypto", api_result["status"] == "success")
+        confirm_calls = [r for r in api_requests if r["path"] == "confirmOrder"]
+        checked("api rush sent one unquoted ConfirmOrder with RSA sid/tim headers",
+                len(confirm_calls) == 1
+                and not str(confirm_calls[0]["post_data"]).startswith('"')
+                and len(confirm_calls[0]["post_data"].split(".")) == 2
+                and len(base64.b64decode(confirm_calls[0]["post_data"].split(".")[0])) == 12
+                and len(base64.b64decode(confirm_calls[0]["headers"]["sid"])) == 256
+                and len(base64.b64decode(confirm_calls[0]["headers"]["tim"])) == 256)
+        checked("api rush redirects to orderDetails and sets sessionStorage",
+                "#/orderDetails/0" in east.url
+                and east.evaluate("() => sessionStorage.getItem('newOrderDetailsId')") == "ord-smoke-1")
+        send("STOP_ALARM")
+        api_mock["enabled"] = False
         # The real content agent recognizes the daily limit and persists cooldown.
         config.pop("rushSlots")
         config["daily"]=True;school.reload();events.clear()

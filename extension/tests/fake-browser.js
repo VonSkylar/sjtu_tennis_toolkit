@@ -5,7 +5,8 @@ export function environment() {
   const local={},session={},tabs=new Map(),trace=[],timers=new Map(),alarms=new Map();
   const storage=store=>({get:async keys=>Object.fromEntries((Array.isArray(keys)?keys:[keys]).map(k=>[k,structuredClone(store[k])])),set:async values=>Object.assign(store,structuredClone(values))});
   const env={now:()=>time,setTime:n=>{time=n;},local,session,tabs,trace,timers,alarms,
-    outcome:"success",slots:[{court:"场地6",hour:"19:00"}],daily:false,frequent:0,manual:false,submits:0};
+    outcome:"success",slots:[{court:"场地6",hour:"19:00"}],daily:false,frequent:0,manual:false,submits:0,
+    apiCandidates:[{hour:"21:00",court:4,fieldId:"field-4"}],apiOutcomes:[],apiDateFound:true,apiSubmits:0,apiVerified:true};
   const api={
     storage:{local:storage(local),session:storage(session)},
     runtime:{getURL:path=>"chrome-extension://test/"+path,sendMessage:async m=>m.type==="AUDIO_START"?{ok:true}:{}},
@@ -22,8 +23,20 @@ export function environment() {
         trace.push({action:m.action,at:time,commandId:m.commandId,slot:m.slot});
         const response={ok:true,documentId:"doc"+id};
         if(env.daily) return {...response,kind:"daily_limit"};
-        if(m.action==="dates"&&env.frequent-->0) return {...response,kind:"frequent",message:"请求过于频繁"};
+        if((m.action==="dates"||m.action==="api_dates")&&env.frequent-->0) return {...response,kind:"frequent",message:"请求过于频繁"};
         if(env.manual) return {...response,kind:"manual",message:"请人工验证"};
+        if(m.action==="api_warmup") return {...response,kind:"ready",venueId:"venue-east",motionType:{id:"mt-1",name:"网球",tension:"3"},clockOffsetSeconds:-1.1};
+        if(m.action==="api_check_user") return {...response,kind:"ready"};
+        if(m.action==="api_dates") return {...response,kind:"ready",found:env.apiDateFound,dateId:env.apiDateFound?"d-1":null};
+        if(m.action==="api_grid") return {...response,kind:"ready",candidates:[...env.apiCandidates]};
+        if(m.action==="api_submit") {
+          const permit=await env.controller.authorize({runId:m.runId,commandId:m.commandId,documentId:m.documentId},{tab:{id},frameId:0});
+          if(!permit.ok) return {...response,kind:"unknown",clicked:false};
+          env.apiSubmits++;
+          const nextOutcome=env.apiOutcomes.length?env.apiOutcomes.shift():{code:0,msg:"操作成功",data:"ord-api-1",responseKind:"success",serverError:false,dailyLimit:false};
+          return {...response,kind:"ready",clicked:true,...nextOutcome};
+        }
+        if(m.action==="api_verify_order") return {...response,kind:"ready",orderId:m.orderId,verified:env.apiVerified,orderState:"0"};
         if(m.action==="scan") return {...response,kind:"ready",slots:env.slots};
         if(m.action==="dates") return {...response,kind:"ready",ready:true,targetFound:true};
         if(m.action==="grid") return {...response,kind:"ready",ready:true};
@@ -45,7 +58,8 @@ export function environment() {
   };
   env.newController();
   env.monitor={...monitorDefaults(time),venues:["huxiaoming"],scope:"indoor",dateText:"2026-11-01"};
-  env.rush={...structuredClone(RUSH_DEFAULTS)};
+  env.rush={...structuredClone(RUSH_DEFAULTS),submitMode:"click"};
+  env.apiRush={...structuredClone(RUSH_DEFAULTS),submitMode:"api"};
   env.step=async()=>{time=Math.max(time,env.controller.task.nextAt);await env.controller.pump();};
   env.until=async(condition,limit=100)=>{for(let i=0;i<limit&&!condition();i++) await env.step();if(!condition()) throw Error("condition not reached: "+JSON.stringify(env.controller.task));};
   return env;

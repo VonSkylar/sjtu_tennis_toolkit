@@ -1,7 +1,7 @@
 import {
   VENUES, OPEN_HOUR, CLOSE_HOUR, MAX_MONITOR_DATES, MIN_CHECK_INTERVAL_SECONDS,
   MAX_RUSH_TIME_SLOTS, RUSH_TARGET_DAYS_AHEAD, RUSH_ATTEMPT_WINDOW_SECONDS,
-  allowedCourts, rushTargetDate, chinaDate, chinaTime,
+  DEFAULT_SUBMIT_MODE, allowedCourts, rushTargetDate, chinaDate, chinaTime,
 } from "./rules.js";
 const $=id=>document.getElementById(id),monitor=$("monitor-form"),rush=$("rush-form");
 let mode="monitor",snapshot=null,initialized=false,saving=null,requestBusy=false,lastLogs="",lastSlots="";
@@ -18,7 +18,7 @@ options(f(monitor,"end"),OPEN_HOUR+1,CLOSE_HOUR);
 f(monitor,"interval").min=MIN_CHECK_INTERVAL_SECONDS;
 $("monitor-date-hint").textContent=`默认按北京时间滚动更新 ${RUSH_TARGET_DAYS_AHEAD} 或 ${MAX_MONITOR_DATES} 天。手填日期会固定，支持单日、多日（逗号分隔）或日期范围，最多 ${MAX_MONITOR_DATES} 天。`;
 $("target-date-hint").textContent=`自动计算 ${RUSH_TARGET_DAYS_AHEAD} 天后`;
-$("rush-window-hint").textContent=`开始后将按时段和场地优先级自动提交预约。放场后 ${RUSH_ATTEMPT_WINDOW_SECONDS} 秒结束。`;
+$("rush-window-hint").textContent=`默认使用接口直连提交预约；遇验证码或连续服务器错误时自动切换页面点击。放场后 ${RUSH_ATTEMPT_WINDOW_SECONDS} 秒结束。`;
 for(const option of f(monitor,"scope").options) {
   if(option.value!=="all") option.textContent+=` · ${allowedCourts("huxiaoming",option.value).join("、")} 号`;
 }
@@ -85,13 +85,13 @@ function apply(settings) {
   useDefaultDates=m.useDefaultDates;
   for(const input of monitor.querySelectorAll('[name="venue"]')) input.checked=m.venues.includes(input.value);
   for(const name of ["scope","dateText","start","end","interval"]) f(monitor,name).value=m[name];f(monitor,"autoOrder").checked=m.autoOrder;
-  for(const name of ["venue","scope","releaseTime"]) f(rush,name).value=r[name];updateCourts(r.court);
+  for(const name of ["venue","scope","releaseTime"]) f(rush,name).value=r[name];f(rush,"submitMode").value=r.submitMode||DEFAULT_SUBMIT_MODE;updateCourts(r.court);
   $("time-rows").replaceChildren(...r.times.map(timeRow));numberRows();
 }
 function config() {
   if(mode==="monitor") return {venues:[...monitor.querySelectorAll('[name="venue"]:checked')].map(el=>el.value),scope:f(monitor,"scope").value,dateText:f(monitor,"dateText").value,useDefaultDates,start:Number(f(monitor,"start").value),end:Number(f(monitor,"end").value),interval:Number(f(monitor,"interval").value),autoOrder:f(monitor,"autoOrder").checked};
   const time=f(rush,"releaseTime").value;
-  return {venue:f(rush,"venue").value,scope:f(rush,"scope").value,court:Number(f(rush,"court").value),releaseTime:time.length===5?time+":00":time,times:[...$("time-rows").querySelectorAll("select")].map(el=>el.value)};
+  return {venue:f(rush,"venue").value,scope:f(rush,"scope").value,court:Number(f(rush,"court").value),submitMode:f(rush,"submitMode").value,releaseTime:time.length===5?time+":00":time,times:[...$("time-rows").querySelectorAll("select")].map(el=>el.value)};
 }
 function setMode(next) {
   mode=next;monitor.hidden=mode!=="monitor";rush.hidden=mode!=="rush";

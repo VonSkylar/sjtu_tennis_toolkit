@@ -3,12 +3,13 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Playwright 1.44+](https://img.shields.io/badge/playwright-1.44+-green.svg)](https://playwright.dev/python/)
 
-`sjtu_tennis_toolkit` 是面向上海交通大学“交我办”网球场预约页面的本地工具集。浏览器扩展和 Python 工具均提供空场监控和定时抢场。
+`sjtu_tennis_toolkit` 是面向上海交通大学“交我办”网球场预约页面的本地工具集。浏览器扩展和 Python 工具均提供**空场监控**和**定时抢场**，其中定时抢场默认采用**接口直连（RSA + AES-GCM 加密提交）**，并保留**页面点击**作为备选与验证码/异常回退方案。
 
 ## 浏览器插件（Chrome / Edge，Windows / Mac）
 
 扩展在浏览器侧边栏运行，复用当前浏览器的学校登录状态，无需安装 Python、Playwright 或本地服务。一次运行一种模式。关闭侧边栏后任务继续，运行期间请保持浏览器和预约标签页打开。
 
+- **定时抢场**：默认使用「接口直连（推荐）」，支持在放场前预热、放场前 30 秒登录态检查、放场后加密直连提交与订单核实跳转；遇人工验证码或连续 3 次服务器错误时自动切回「页面点击」模式。
 - **从源码安装（Chrome / Edge）** 在 GitHub 仓库首页选择 **Code → Download ZIP**，解压后在浏览器扩展管理页加载其中的 `extension/` 文件夹。
 - **从 Chrome 网上应用店安装（Chrome）** 有安装权限的 Google 账号可以通过[商店页面](https://chromewebstore.google.com/detail/bmiackkadmpgoimbjlfaghdaicjknpkj)安装，后续由 Chrome 自动更新。
 
@@ -19,7 +20,7 @@
 | 工具 | 适用场景 | 主要行为 | 启动方式 |
 | --- | --- | --- | --- |
 | 网页版监控器 | 通过浏览器持续检查空场 | 声光报警；仅有一个符合条件的空场时可自动下单 | `启动网页版监控器.bat` |
-| 抢场器 | 在指定放场时刻尝试预约七天后的场地 | 优先尝试指定场地，再尝试其他场地并自动提交 | `启动抢场器.bat` |
+| 抢场器 | 在指定放场时刻尝试预约七天后的场地 | 默认接口直连提交（遇验证码或连续 500 自动回退页面点击） | `启动抢场器.bat` |
 
 网页版监控器和抢场器使用同一个本地浏览器配置目录 `browser_profile/`，登录成功后可以复用会话。程序不会要求或保存 jAccount 密码。
 
@@ -38,7 +39,7 @@ python -m pip install -e .
 python -m playwright install chromium
 ```
 
-也可以使用 `python -m pip install -r requirements.txt` 安装运行依赖。
+也可以使用 `python -m pip install -r requirements.txt` 安装运行依赖（含 `playwright`、`Pillow`、`cryptography`）。
 
 ## 启动
 
@@ -50,6 +51,12 @@ python -m sjtu_tennis_toolkit
 
 # 定时抢场器
 python -m sjtu_tennis_toolkit --rush
+
+# 只读探测学校接口字段（不提交任何订单）
+python -m sjtu_tennis_toolkit --api-probe --venue east
+
+# 抓包对比浏览器与我方 ConfirmOrder 载荷（拦截并中止提交，不会真的下单）
+python -m sjtu_tennis_toolkit --capture-order --venue east
 ```
 
 通过 `pip install -e .` 安装后，也可以使用命令行脚本：
@@ -72,33 +79,45 @@ sjtu-tennis --rush
 
 ### 抢场器
 
-抢场器用于定时尝试预约七天后的场地：
+抢场器用于定时尝试预约七天后的场地，支持「接口直连（推荐）」和「页面点击」两种下单方式：
 
-1. 选择一个一小时时段、场馆和优先场地号（1–8）。
+1. 选择场馆、场地范围、优先场地号（1–8）、下单方式和 1–7 个按优先级排序的一小时时段。
 2. 设置开始抢场时间，格式为 `HH:MM:SS`，默认为 `12:00:00`。
-3. 提前点击“开始抢场”并完成登录。程序会保持预约页就绪，在指定时刻开始刷新和尝试。
-4. 程序先尝试优先场地，再按场地号顺序尝试其他场地；尝试窗口为开始时间后一分钟。
+3. 提前点击“开始抢场”并完成登录。接口直连模式会在放场前完成预热与服务器时差估算，并在放场前 30 秒复查登录态。
+4. 到点后优先尝试目标时段及优先场地，再按场地号和备选时段顺序尝试；尝试窗口为开始时间后一分钟。
+5. 接口直连遇人工验证码（1002/1003）或连续 3 次服务器错误（500）时，会自动将浏览器置前并切换为页面点击模式由你继续或完成验证；下单成功后会查询订单核实并自动打开订单详情页，请及时完成支付。
 
-刷新后等待日期条加载时，如果出现“请求过于频繁，请稍后再试”，程序会等待 1 秒再刷新；再次出现则再次等待 1 秒。等待期间仍可手动停止，到抢场截止时间后不再刷新。
+请求过于频繁时，程序会等待 1 秒后再试。提交成功或尝试结束后，浏览器会保留打开，便于检查订单和页面状态；每次接口下单尝试的结果（不含 Cookie）会追加记录到根目录 `rush_log.txt`。需要关闭时点击“停止抢场”。
 
-提交成功或尝试结束后，浏览器会保留打开，便于检查订单和页面状态。需要关闭时点击“停止抢场”。
+关闭窗口时，抢场器会记住这一次的场馆、场地范围、场地号、下单方式、开始抢场时间和时间段（含时间段个数），下次打开自动载入。目标日期始终按当天自动计算，不会被记住；点击“恢复默认”可立即回到初始配置，删除项目根目录下的 `rush_state.json` 效果相同。
 
-关闭窗口时，抢场器会记住这一次的场馆、场地范围、场地号、开始抢场时间和时间段（含时间段个数），下次打开自动载入。目标日期始终按当天自动计算，不会被记住；点击“恢复默认”可立即回到初始配置，删除项目根目录下的 `rush_state.json` 效果相同。
+## 共享配置与跨端同步
+
+Python 工具与浏览器插件共用一份单一配置源 [booking_rules.json](sjtu_tennis_toolkit/booking_rules.json)（包含场馆 ID、开放时段、抢场默认值、学校接口路径、RSA 公钥、状态码分类、限流关键词与轮询间隔），以及一份 DOM 探针定义。修改规则或探针后，在项目根目录运行：
+
+```powershell
+python -X utf8 extension/tools/package.py --sync-all
+```
+
+即可同步刷新 `extension/booking-rules.js` 与 `extension/probes.js`。
 
 ## 项目结构
 
 ```text
 sjtu_tennis_toolkit/
 ├── sjtu_tennis_toolkit/
-│   ├── browser/              # 网页监控与抢场自动化
+│   ├── api/                  # 加密（RSA/AES-GCM）、载荷构造、API 客户端与探测/抓包工具
+│   ├── browser/              # 网页监控、页面点击抢场与接口直连抢场
 │   ├── gui/                  # 两种工具的 Tkinter 界面
+│   ├── booking_rules.json    # Python 与浏览器插件共用的单一规则与协议配置源
 │   ├── alarm.py              # 报警器
 │   ├── config.py             # 参数解析、日期和限流状态
-│   ├── constants.py          # 共享常量
+│   ├── constants.py          # 共享常量与 DOM 几何参数
 │   ├── models.py             # 数据模型
-│   ├── rush_state.py         # 抢场器上次设置（场馆/场地/时间）的读写与校验
+│   ├── rush_state.py         # 抢场器上次设置的读写与校验
 │   └── __main__.py           # 统一命令入口
-├── tests/                    # 单元测试
+├── extension/                # Chrome / Edge 浏览器扩展（含原生 WebCrypto api.js 与打包工具）
+├── tests/                    # Python 单元测试
 ├── pyproject.toml            # Python 项目元数据
 ├── requirements.txt          # 运行依赖
 ├── 启动网页版监控器.bat
@@ -109,9 +128,10 @@ sjtu_tennis_toolkit/
 
 - 请合理设置刷新频率。学校系统提示请求次数超过限制后，工具会记录本地冷却时间并阻止继续请求。
 - `rush_state.json` 是抢场器的上次设置记录（不含日期），可以随时删除以恢复默认。
+- `rush_log.txt` 是抢场器的本地下单尝试日志（不含 Cookie），已纳入 `.gitignore`。
 - `browser_profile/` 包含本机浏览器会话，请勿提交、公开或与他人共享。
 - `rate_limit_until.txt` 是运行时生成的本地限流记录，不影响项目代码。
-- 页面结构更新后，自动化操作可能需要同步适配。
+- 页面结构或加密协议更新后，可通过 `--api-probe` 或 `--capture-order` 核对并同步更新 `booking_rules.json`。
 
 ## 免责声明
 

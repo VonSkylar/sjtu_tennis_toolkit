@@ -19,6 +19,9 @@ export const RUSH_DEFAULTS = Object.freeze({
   ...bookingRules.rushDefaults,
   releaseTime:`${String(bookingRules.releaseHour).padStart(2,"0")}:00:00`,
 });
+export const SUBMIT_MODES = Object.freeze({...bookingRules.submitModes});
+export const DEFAULT_SUBMIT_MODE = bookingRules.rushDefaults.submitMode;
+export const API_CONFIG = bookingRules.api;
 export const scopeNames = {all:"全部都要", indoor:"只要室内场", outdoor:"只要室外场"};
 const allCourts = Array.from({length:bookingRules.courtCount},(_,i)=>i+1);
 const indoorCourts = bookingRules.huxiaomingIndoorCourts;
@@ -98,8 +101,10 @@ export function validateConfig(mode,value,now=Date.now(),{maxMonitorDates=MAX_MO
   const venue=value.venue;courtOrder(venue,scope,value.court);
   if(!Array.isArray(value.times)||!value.times.length||value.times.length>MAX_RUSH_TIME_SLOTS) throw Error(`请设置 1 至 ${MAX_RUSH_TIME_SLOTS} 个抢场时段`);
   const times=value.times.map(parseTimeRange);if(new Set(times).size!==times.length) throw Error("抢场时段不能重复");
+  const submitMode=value.submitMode||DEFAULT_SUBMIT_MODE;
+  if(!Object.hasOwn(SUBMIT_MODES,submitMode)) throw Error("下单方式无效");
   const releaseAt=releaseTimestamp(value.releaseTime,now);
-  return {venue,scope:venue==="east"?"all":scope,court:Number(value.court),times,releaseTime:value.releaseTime,
+  return {venue,scope:venue==="east"?"all":scope,court:Number(value.court),times,releaseTime:value.releaseTime,submitMode,
     targetDate:rushTargetDate(now),releaseAt,deadline:releaseAt+RUSH_ATTEMPT_WINDOW_SECONDS*1000};
 }
 export function cooldownUntil(now=Date.now()) {return Date.parse(`${addDays(chinaDate(now),1)}T${bookingRules.rateLimitRetryTime}:00+08:00`);}

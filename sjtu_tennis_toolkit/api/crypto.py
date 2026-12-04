@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import json
 import secrets
 from typing import Any
 
@@ -12,23 +11,15 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 
-SCHOOL_RSA_PUBLIC_KEY_B64 = (
-    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxmMSeXxh4BRwq8alvM1U"
-    "4V9S/kO7+DBGRMxTEI7SW56prHjRCWVyW2gvFnXaayNwrlqkG8LgTbHKYOS1hA7F"
-    "4aQ2KhGg/pdN8DGV4+KILJ4ATh4fKxr7XjOF4DW+Q3xhPGQEJ9ide+4bOjKRO8Kf"
-    "M8olJgz++YSnCjI+ncq0BBypGhC4cIMFeO6uQjDEI5VzTI0Y3iFWkQ3eVPFePl0P"
-    "ExeZQn6oDRr1nKvYo7dAdBwOjcbQsz2iuT45bU1mMBXiB8hkXBAa/Gs/HzH7P7so"
-    "bihlVIjwMpr91qE4/2vTBRRDw/kMdgjArofTVAROIYIN1Aq6J+Mgw/zyL+Az/8aF"
-    "dwIDAQAB"
-)
+from sjtu_tennis_toolkit.api.payload import js_json
+from sjtu_tennis_toolkit.constants import BOOKING_RULES
 
-_SESSION_KEY_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_API_RULES = BOOKING_RULES["api"]
+SCHOOL_RSA_PUBLIC_KEY_B64: str = _API_RULES["rsaPublicKeyB64"]
+
+_SESSION_KEY_CHARS: str = _API_RULES["sessionKeyAlphabet"]
+_SESSION_KEY_LENGTH: int = int(_API_RULES["sessionKeyLength"])
 _RSA_PKCS1_MAX_CHUNK_BYTES = 117
-
-
-def js_json(obj: Any) -> str:
-    """Serialize *obj* identically to ``JSON.stringify`` without whitespace."""
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
 def generate_session_key(rng: Any = secrets) -> str:
@@ -37,14 +28,15 @@ def generate_session_key(rng: Any = secrets) -> str:
     The frontend draws ``Math.ceil(35 * Math.random())`` across a 36-char
     alphabet, so indices ``1..35`` are picked and ``'0'`` never appears.
     """
+    max_idx = len(_SESSION_KEY_CHARS) - 1
     chars: list[str] = []
-    for _ in range(16):
+    for _ in range(_SESSION_KEY_LENGTH):
         if hasattr(rng, "randbelow"):
-            idx = 1 + rng.randbelow(35)
+            idx = 1 + rng.randbelow(max_idx)
         elif hasattr(rng, "randint"):
-            idx = rng.randint(1, 35)
+            idx = rng.randint(1, max_idx)
         else:
-            idx = 1 + int(rng.randrange(35))
+            idx = 1 + int(rng.randrange(max_idx))
         chars.append(_SESSION_KEY_CHARS[idx])
     return "".join(chars)
 

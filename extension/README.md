@@ -19,11 +19,11 @@
 
 如果你的 Google 账号有安装权限，可以在 Chrome 打开[商店页面](https://chromewebstore.google.com/detail/bmiackkadmpgoimbjlfaghdaicjknpkj)安装，之后由 Chrome 自动更新。商店版和手动安装版各有自己的本地设置。切换前请先停止任务并停用原有版本，再在新安装的版本中重新设置。维护者可参考[发布说明](CHROME_WEB_STORE.md)。
 
-### 从 1.0.0 更新到 1.0.1
+### 从 1.0.x 更新到 1.1.0
 
-修复登录后东区停在首页的问题：按预约路由与场馆 ID 判断页面，登录后、每轮监控前及路由变化时重新校验，不再把首页推荐区的场馆名称当作预约页。
+1.1.0 为「定时抢场」同步了**接口直连（推荐）**下单方式（基于浏览器内置 WebCrypto + BigInt RSA/AES-GCM 与学校同源接口通信），并在遇验证码或连续 3 次服务器错误时自动切回「页面点击」模式；同时与 Python 版共用 `booking_rules.json` 作为全部规则与接口协议的单一源文件。已有旧设置会自动迁移并默认使用接口直连。
 
-先停止任务，在扩展管理页重新加载插件，然后刷新两个学校标签页，再开始监控。使用源码目录加载时不必重新安装，已保存的配置会保留。网页刷新与后台恢复仍保留当前任务的原截止时间，订单结果页不会被强制跳回预约页。
+更新时请先停止任务，在扩展管理页重新加载插件，然后刷新已打开的学校标签页再启动任务。
 
 ## 开始使用
 
@@ -41,11 +41,13 @@
 
 ### 定时抢场
 
-选择“定时抢场”，设置场馆、场地范围、优先场地、开始时间和按顺序排列的时段，然后提前点击“开始抢场”并完成登录。
+选择“定时抢场”，设置场馆、场地范围、优先场地、下单方式、开始时间和按顺序排列的时段，然后提前点击“开始抢场”并完成登录。
 
-- 默认东区网球场，范围为全部场地，优先 4 号场，12:00:00 开始。已有设置可在定时抢场页点击「恢复默认」套用。
+- 默认东区网球场，范围为全部场地，优先 4 号场，12:00:00 开始，下单方式默认**接口直连（推荐）**。已有设置可在定时抢场页点击「恢复默认」套用。
+- **接口直连模式**：页面就绪后自动完成预热并估算与服务器时差，放场前 30 秒复查登录态（失效时自动刷新续登）；放场后轮询开放日期与空场数据，直接加密提交 `ConfirmOrder`，成功后通过 `personalOrderDetail` 核实订单并自动跳转到订单详情页提示付款。如遇人工验证码（1002/1003）或连续 3 次服务器错误（500），会自动激活标签页并切回「页面点击」模式。
+- **页面点击模式**：按浏览器 DOM 点击日期、选场、勾选须知并提交；学校明确反馈失败且订单栏仍保留该场次时，先取消旧选场并确认订单栏清空后再点下一场。
 - 默认依次尝试 21–22、20–21、19–20、18–19、17–18。可设置 1–7 个不重复的一小时时段，点击行尾的 ↑ 或 ↓ 即可调整优先级。
-- 每个时段先尝试优先场地，再尝试范围内其余场地。学校明确反馈失败且订单栏仍保留该场次时，先在当前页面取消旧选场，确认订单栏清空后再点下一场。成功一次即结束。
+- 每个时段先尝试优先场地，再尝试范围内其余场地。成功一次即结束。
 - 目标日期始终是开始任务当天的七天后；放场后一分钟结束。所有日期及时间统一使用**北京时间**。
 - 运行中锁定抢场配置；更改前先停止。
 
@@ -85,13 +87,14 @@ Windows 上的自动化结果和截图位于仓库的 `build/extension-validatio
 在仓库根目录运行：
 
 ```text
-node --test extension/tests/rules.test.js extension/tests/controller.test.js extension/tests/package.test.js
+node --test extension/tests/rules.test.js extension/tests/api.test.js extension/tests/controller.test.js extension/tests/package.test.js
 python -X utf8 extension/tests/browser_smoke.py
-python -m unittest discover -s tests
+python -m pytest -q
+python -X utf8 extension/tools/package.py --sync-all
 python -X utf8 extension/tools/package.py
 python -X utf8 extension/tools/package.py --store
 ```
 
-`tools/sync_probes.py` 将旧版共享 JavaScript 探针转成插件内的静态可执行函数，仅在维护探针时运行。打包脚本将 ZIP 输出到本地 `dist/` 目录。默认生成供手动安装的 ZIP，`--store` 生成可直接上传到商店的 ZIP。两种 ZIP 均只打包扩展所需文件，手动安装包还附带说明文档。
+`tools/sync_probes.py` 将共享 JavaScript 探针转成插件内的静态可执行函数，仅在维护探针时运行。打包脚本将 ZIP 输出到本地 `dist/` 目录。默认生成供手动安装的 ZIP，`--store` 生成可直接上传到商店的 ZIP。两种 ZIP 均只打包扩展所需文件，手动安装包还附带说明文档。
 
-场馆、开放时段、日期窗口和抢场默认值维护在 [booking_rules.json](../sjtu_tennis_toolkit/booking_rules.json)。Python 版直接读取，插件打包时自动更新 `booking-rules.js`。使用源码目录调试时，在修改规则后运行 `python -X utf8 extension/tools/package.py --sync-rules`，再重新加载插件。请将规则源文件和生成的文件一起提交。
+场馆、开放时段、日期窗口、抢场默认值以及接口协议（RSA 公钥、接口路径、状态码、限流关键词、轮询间隔）统一维护在 [booking_rules.json](../sjtu_tennis_toolkit/booking_rules.json)。Python 版直接读取，插件打包时自动更新 `booking-rules.js`。使用源码目录调试时，在修改规则或探针后运行 `python -X utf8 extension/tools/package.py --sync-all`，再重新加载插件。请将规则源文件和生成的文件一起提交。

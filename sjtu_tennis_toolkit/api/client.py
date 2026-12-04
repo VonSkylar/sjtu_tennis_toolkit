@@ -26,6 +26,10 @@ from sjtu_tennis_toolkit.exceptions import (
 SCHOOL_ORIGIN = BOOKING_RULES["schoolOrigin"]
 DEFAULT_REFERER = f"{SCHOOL_ORIGIN}/pc/"
 DEFAULT_TIMEOUT_MS = 8000
+_API_RULES = BOOKING_RULES["api"]
+_ENDPOINTS = _API_RULES["endpoints"]
+_DAILY_KEYWORDS = tuple(_API_RULES["rateLimitKeywords"]["daily"])
+_FREQUENT_KEYWORDS = tuple(_API_RULES["rateLimitKeywords"]["frequent"])
 
 _PAGE_FETCH_JS = """async ({ url, headers, body, timeoutMs }) => {
   const controller = new AbortController();
@@ -152,9 +156,9 @@ class SportsApiClient:
             raise RuntimeError(f"接口返回格式异常：{type(payload).__name__}")
 
         msg = str(payload.get("msg") or "")
-        if "超过限制" in msg:
+        if any(keyword in msg for keyword in _DAILY_KEYWORDS):
             raise RequestRateLimited(f"学校系统提示：{msg}")
-        if raise_on_frequent and "频繁" in msg:
+        if raise_on_frequent and any(keyword in msg for keyword in _FREQUENT_KEYWORDS):
             raise RequestTooFrequent(f"学校系统提示：{msg}")
         return payload
 
@@ -199,10 +203,10 @@ class SportsApiClient:
         return self._parse_json_response(response)
 
     def current_user(self) -> dict[str, Any]:
-        return self._get_json("/system/user/currentUser")
+        return self._get_json(_ENDPOINTS["currentUser"])
 
     def venue_info(self, url_id: str) -> dict[str, Any]:
-        return self._post_form("/manage/venue/queryVenueById", {"id": url_id})
+        return self._post_form(_ENDPOINTS["venueInfo"], {"id": url_id})
 
     def date_list(
         self,
@@ -212,7 +216,7 @@ class SportsApiClient:
     ) -> dict[str, Any]:
         day = today or dt.date.today()
         return self._post_json(
-            "/manage/fieldDetail/queryFieldReserveSituationIsFull",
+            _ENDPOINTS["dateList"],
             {
                 "id": url_id,
                 "feildType": motion_type_id,
@@ -229,7 +233,7 @@ class SportsApiClient:
         date_id: str,
     ) -> dict[str, Any]:
         return self._post_json(
-            "/manage/fieldDetail/queryFieldSituation",
+            _ENDPOINTS["fieldSituation"],
             {
                 "fieldType": motion_type_id,
                 "date": target_date.isoformat(),
@@ -249,7 +253,7 @@ class SportsApiClient:
             fetch_result = self._page.evaluate(
                 _PAGE_FETCH_JS,
                 {
-                    "url": f"{self.base_url}/venue/personal/ConfirmOrder",
+                    "url": f"{self.base_url}{_ENDPOINTS['confirmOrder']}",
                     "headers": {
                         "Content-Type": "application/json;charset=UTF-8",
                         "Accept": "application/json, text/plain, */*",
@@ -270,7 +274,7 @@ class SportsApiClient:
             raw = self._parse_json_response(response, raise_on_frequent=False)
         else:
             raw = self._post_json(
-                "/venue/personal/ConfirmOrder",
+                _ENDPOINTS["confirmOrder"],
                 encrypted_body,
                 headers={"sid": sid, "tim": tim},
                 raise_on_frequent=False,
@@ -286,6 +290,6 @@ class SportsApiClient:
 
     def order_detail(self, order_id: str) -> dict[str, Any]:
         return self._get_json(
-            "/venue/personal/personalOrderDetail",
+            _ENDPOINTS["orderDetail"],
             params={"orderId": order_id},
         )

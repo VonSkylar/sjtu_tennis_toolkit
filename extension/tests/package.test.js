@@ -17,11 +17,13 @@ test("插件的规则文件与 Python 读取的源文件一致",()=>{
   const manifest=JSON.parse(read("manifest.json"));
   assert.deepEqual(manifest.host_permissions,[globalThis.SJTU_BOOKING_RULES.schoolOrigin+"/*"]);
 });
-test("页面探针是静态可执行函数，无 eval 或远程加载",()=>{
+test("页面探针和接口客户端是静态可执行函数，无 eval 或远程加载",()=>{
   const sandbox={};
   vm.runInNewContext(read("booking-rules.js"),sandbox);
   vm.runInNewContext(read("probes.js"),sandbox);
+  vm.runInNewContext(read("api.js"),sandbox);
   for(const name of ["cell","scan","dates","grid","notice","scroll"]) assert.equal(typeof sandbox.SJTU_PROBES[name],"function");
+  for(const name of ["rsaEncryptB64","generateSessionKey","aesGcmEncrypt","buildSpaces","buildOrderPayload","confirmOrder"]) assert.equal(typeof sandbox.SJTU_API[name],"function");
   assert.equal(sandbox.SJTU_PROBES.geometry.courtCount,globalThis.SJTU_BOOKING_RULES.courtCount);
-  for(const file of ["content.js","probes.js","background.js","controller.js","sidepanel.js"]) assert.doesNotMatch(read(file),/\beval\s*\(|new\s+Function\s*\(/);
+  for(const file of ["api.js","content.js","probes.js","background.js","controller.js","sidepanel.js"]) assert.doesNotMatch(read(file),/\beval\s*\(|new\s+Function\s*\(/);
 });
