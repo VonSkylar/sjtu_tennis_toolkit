@@ -16,9 +16,8 @@ class Venue:
 
 
 def _venue_url(key: str, venue_id: str) -> str:
-    locale = "?locale=zh" if key == "huxiaoming" else ""
     return (
-        f'{BOOKING_RULES["schoolOrigin"]}/pc/{locale}'
+        f'{BOOKING_RULES["schoolOrigin"]}/pc/?locale=zh'
         f"#/apointmentDetails/1/{venue_id}/%25E5%2585%25A8%25E9%2583%25A8/0"
     )
 

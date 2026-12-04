@@ -1,5 +1,6 @@
 import datetime as dt
 import queue
+import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -128,6 +129,48 @@ class RushRefreshCooldownTest(unittest.TestCase):
         self.booker._wait_interruptibly.assert_called_once_with(0.3)
         self.booker._select_target_date.assert_called_once()
         self.booker._try_configured_time_slots.assert_called_once()
+
+    def test_run_saves_rate_limit_cooldown_when_daily_limit_hit(self) -> None:
+        retry_at = dt.datetime(2026, 10, 13, 0, 10)
+        events: queue.Queue = queue.Queue()
+        config = SimpleNamespace(
+            venue=VENUES_BY_KEY["east"],
+            target_date=dt.date(2026, 10, 12),
+            release_time=dt.time(12),
+        )
+        booker = RushBooker(lambda: config, events)
+        mock_context = Mock()
+        mock_page = Mock()
+        mock_playwright_cm = Mock()
+        mock_playwright = Mock()
+        mock_playwright.chromium.launch_persistent_context.return_value = mock_context
+        mock_playwright_cm.__enter__ = Mock(return_value=mock_playwright)
+        mock_playwright_cm.__exit__ = Mock(return_value=False)
+
+        fake_sync_api = SimpleNamespace(
+            TimeoutError=TimeoutError,
+            sync_playwright=Mock(return_value=mock_playwright_cm),
+        )
+
+        with patch.dict(sys.modules, {"playwright.sync_api": fake_sync_api}), \
+             patch("sjtu_tennis_toolkit.browser.rusher.is_rush_start_allowed", return_value=True), \
+             patch("sjtu_tennis_toolkit.browser.rusher.rush_config_label", return_value="东区网球场"), \
+             patch.object(booker, "_find_or_open_venue_page", return_value=mock_page), \
+             patch.object(booker, "_wait_for_booking_page"), \
+             patch.object(booker, "_prepare_before_release"), \
+             patch.object(booker, "_wait_for_release_time"), \
+             patch.object(booker, "_rush_until_deadline", side_effect=RequestRateLimited("每日请求超过限制")), \
+             patch("sjtu_tennis_toolkit.browser.rusher.next_rate_limit_retry_time", return_value=retry_at), \
+             patch("sjtu_tennis_toolkit.browser.rusher.save_rate_limit_cooldown") as save_mock:
+            booker.run()
+
+        save_mock.assert_called_once_with(retry_at)
+        emitted = []
+        while not events.empty():
+            emitted.append(events.get_nowait())
+        failed_msgs = [msg for kind, msg in emitted if kind == "failed"]
+        self.assertEqual(len(failed_msgs), 1)
+        self.assertIn("2026-10-13 00:10", failed_msgs[0])
 
 
 if __name__ == "__main__":

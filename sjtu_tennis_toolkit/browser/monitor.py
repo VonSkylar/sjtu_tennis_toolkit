@@ -425,7 +425,7 @@ class VenueMonitor(BookingPageActions):
         url = (page.url or "").lower()
 
         if "jaccount.sjtu.edu.cn" in url or "统一身份认证" in compact or "登录jAccount" in compact:
-            raise BookingPageNotReady("正在等待 jAccount 登录。请扫码或输入验证码完成登录；登录成功后程序会继续监控，并复用本地浏览器会话。")
+            raise BookingPageNotReady("正在等待 jAccount 登录。请扫码或输入验证码完成登录；登录成功后程序会继续监控（本次运行期间所选场馆共享登录态）。")
 
         if "校内人员登录" in compact:
             try:

@@ -9,6 +9,7 @@ from sjtu_tennis_toolkit.api.client import OrderResult
 from sjtu_tennis_toolkit.browser.api_rusher import ApiRushBooker
 from sjtu_tennis_toolkit.browser.rusher import RushBooker
 from sjtu_tennis_toolkit.config import parse_rush_config
+from sjtu_tennis_toolkit.exceptions import SessionExpired
 from sjtu_tennis_toolkit.models import Slot
 
 
@@ -152,6 +153,40 @@ class ApiRusherFallbackTest(unittest.TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(mock_client.confirm_order.call_count, 6)
         fallback_mock.assert_not_called()
+
+    def test_pre_release_session_loss_brings_to_front_and_recovers(self) -> None:
+        config = parse_rush_config(
+            "20:00-21:00",
+            "east",
+            "1",
+            now=dt.datetime.now(),
+            release_time_text="12:00:00",
+        )
+        events: queue.Queue = queue.Queue()
+        booker = ApiRushBooker(lambda: config, events, log_path=self.log_path)
+        mock_client = Mock()
+        mock_client.current_user.side_effect = [
+            SessionExpired("expired"),
+            {"code": 0, "data": None},
+            {"code": 0, "data": {"userId": "u-1"}},
+        ]
+        mock_page = Mock()
+        booker._api_client = mock_client
+        booker._api_page = mock_page
+        booker._wait_interruptibly = Mock()
+
+        release_at = dt.datetime.now() + dt.timedelta(seconds=25)
+        booker._refresh_session_before_release(release_at)
+
+        mock_page.reload.assert_called_once()
+        mock_page.bring_to_front.assert_called_once()
+        logs = []
+        while not events.empty():
+            kind, msg = events.get_nowait()
+            if kind == "log":
+                logs.append(msg)
+        self.assertTrue(any("静默续登未恢复" in msg for msg in logs))
+        self.assertTrue(any("登录态已恢复" in msg for msg in logs))
 
 
 if __name__ == "__main__":

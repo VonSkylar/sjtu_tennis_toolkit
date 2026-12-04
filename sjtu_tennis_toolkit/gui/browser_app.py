@@ -346,6 +346,12 @@ class App(tk.Tk):
     def destroy(self) -> None:
         self._cancel_after_jobs()
         self.stop_monitoring()
+        if (
+            self.monitor_thread
+            and self.monitor_thread.is_alive()
+            and self.monitor_thread is not threading.current_thread()
+        ):
+            self.monitor_thread.join(timeout=3.0)
         super().destroy()
 
 

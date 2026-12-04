@@ -15,11 +15,13 @@ from sjtu_tennis_toolkit.browser.js_snippets import grid_arguments, grid_probe
 from sjtu_tennis_toolkit.browser.monitor import VenueMonitor
 from sjtu_tennis_toolkit.config import (
     is_rush_start_allowed,
+    next_rate_limit_retry_time,
     rush_allowed_courts,
     rush_config_label,
     rush_court_attempt_order,
     rush_deadline_datetime,
     rush_release_datetime,
+    save_rate_limit_cooldown,
     target_date_labels,
 )
 from sjtu_tennis_toolkit.constants import DATE_TAB_READY_COUNT, USER_DATA_DIR
@@ -126,7 +128,14 @@ class RushBooker(VenueMonitor):
 
                 context.close()
         except RequestRateLimited as exc:
-            self.events.put(("failed", str(exc)))
+            retry_at = next_rate_limit_retry_time()
+            save_rate_limit_cooldown(retry_at)
+            self.events.put(
+                (
+                    "failed",
+                    f"{exc}\n\n今天请求额度已经用完，建议不要继续刷新。程序已停止抢场，可在 {retry_at.strftime('%Y-%m-%d %H:%M')} 后再试。",
+                )
+            )
         except Exception as exc:
             self.events.put(("error", f"抢场器启动或执行失败：{exc}"))
         finally:

@@ -174,9 +174,9 @@ def compare_payloads(browser_plain: str, our_plain: str) -> dict[str, Any]:
 
 def _our_confirm_headers(device_id: str) -> dict[str, str]:
     return {
-        "Content-Type": "application/json;charset=utf-8",
+        "Content-Type": "application/json;charset=UTF-8",
+        "Accept": "application/json, text/plain, */*",
         "X-Device-Id": device_id,
-        "Referer": DEFAULT_REFERER,
         "sid": "<rsa_b64>",
         "tim": "<rsa_b64>",
     }
@@ -330,11 +330,12 @@ def run_capture_order(venue_key: str = "east", wait_seconds: int = 600) -> int:
             print("\n[capture-order] 浏览器请求头（Cookie 值已脱敏）：", flush=True)
             print(json.dumps(browser_headers_sanitized, ensure_ascii=False, indent=2), flush=True)
 
-            print("\n[capture-order] 我方 confirm_order 显式发送请求头：", flush=True)
+            print("\n[capture-order] 我方 confirm_order（ApiRushBooker 页面内 fetch）显式发送请求头：", flush=True)
             print(json.dumps(our_explicit_headers, ensure_ascii=False, indent=2), flush=True)
             print(
-                "[capture-order] Playwright APIRequestContext 默认附加："
-                "Cookie（共享自浏览器上下文）、Accept: */*、Accept-Encoding、Connection、User-Agent。",
+                f"[capture-order] ApiRushBooker 通过页面内 fetch(..., credentials: 'include') 提交，"
+                f"由 Chromium 自动附加 Cookie、Origin、Referer、User-Agent、Sec-Fetch-* 等浏览器头；"
+                f"仅在无 page 的 APIRequestContext 回退路径才会使用 Referer: {DEFAULT_REFERER} 与 Content-Type: application/json;charset=utf-8。",
                 flush=True,
             )
 

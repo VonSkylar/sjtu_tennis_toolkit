@@ -162,10 +162,10 @@ class ApiRushBooker(RushBooker):
                 break
             if not pre_check_done and remaining <= _PRE_RELEASE_CHECK_SECONDS:
                 pre_check_done = True
-                self._refresh_session_before_release()
+                self._refresh_session_before_release(release_at)
             self._wait_interruptibly(min(remaining, 0.1))
 
-    def _refresh_session_before_release(self) -> None:
+    def _refresh_session_before_release(self, release_at: dt.datetime | None = None) -> None:
         client = self._api_client
         page = self._api_page
         if client is None or page is None:
@@ -190,10 +190,34 @@ class ApiRushBooker(RushBooker):
                 return
         except RequestRateLimited:
             raise
-        except Exception as exc:
-            raise RuntimeError(f"放场前 30 秒登录态刷新失败，请重新登录：{exc}") from exc
+        except Exception:
+            pass
 
-        raise RuntimeError("放场前 30 秒登录态已失效，且静默续登未恢复，请在浏览器重新登录。")
+        try:
+            page.bring_to_front()
+        except Exception:
+            pass
+        self.events.put(
+            (
+                "log",
+                "放场前 30 秒登录态已失效，静默续登未恢复，请在弹出的浏览器中尽快重新登录，登录完成后会自动继续。",
+            )
+        )
+        while not self.stop_event.is_set():
+            if release_at is not None and dt.datetime.now() >= release_at:
+                return
+            self._wait_interruptibly(1.0)
+            if self.stop_event.is_set() or (release_at is not None and dt.datetime.now() >= release_at):
+                return
+            try:
+                user_resp = client.current_user()
+                if user_resp.get("data"):
+                    self.events.put(("log", "登录态已恢复，继续等待放场。"))
+                    return
+            except RequestRateLimited:
+                raise
+            except (SessionExpired, RequestTooFrequent, Exception):
+                pass
 
     def _rush_until_deadline(self, page, timeout_error_type, config: RushConfig) -> Slot | None:
         if not self._api_client or not self._venue_id or not self._motion_type:

@@ -35,10 +35,6 @@ def generate():
         expression = grid_probe(*(ast.literal_eval(a) for a in call.args)).replace(GRID_HELPERS, "")
         if module == "rusher":
             expression = expression.replace(r"\\d", r"\d")
-        if name == "cell":
-            # 'unavailable' contains 'available'; a disabled class must win.
-            marker = "const hasGreen = colors.some"
-            expression = expression.replace(marker, "if (/不可选|已约|已满|禁用|disabled|disable|unavailable|booked|sold|reserved/i.test(combined)) return {state:'unavailable',reason:'格子标记为不可选'};\n                " + marker)
         result.append(f"{name}: {expression},\n")
     result.append("};\n})();\n")
     return "".join(result)

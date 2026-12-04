@@ -1,7 +1,9 @@
+import datetime as dt
 import queue
 import unittest
 
 from sjtu_tennis_toolkit.browser.monitor import VenueMonitor
+from sjtu_tennis_toolkit.models import Slot
 
 
 class FakeNoticePage:
@@ -41,6 +43,19 @@ class NoticeReadingTest(unittest.TestCase):
         page = FakeNoticePage("")
         self.assertEqual(self.monitor._failure_notice_text(page), "")
         self.assertEqual(self.monitor._success_notice_text(page), "")
+
+    def test_slot_cell_state_checks_unavailable_before_available(self) -> None:
+        page = FakeNoticePage({"state": "unavailable", "reason": "格子标记为不可选"})
+        slot = Slot("east", "东区网球场", dt.date(2026, 10, 12), "场地1", "20:00")
+        self.monitor._slot_cell_state(page, slot)
+        self.assertEqual(len(page.scripts), 1)
+        script = page.scripts[0]
+        unavail_idx = script.find("unavailable|booked|sold|reserved")
+        avail_idx = script.find("available|selectable|free")
+        blue_idx = script.find("isSelectableBlue(")
+        self.assertGreater(unavail_idx, -1)
+        self.assertGreater(avail_idx, unavail_idx)
+        self.assertGreater(blue_idx, unavail_idx)
 
 
 if __name__ == "__main__":

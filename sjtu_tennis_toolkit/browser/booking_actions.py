@@ -155,6 +155,10 @@ class BookingPageActions:
                   }
                 })();
                 const colors = [...rgbValues(decodedColorText), ...hexValues(decodedColorText)];
+                if (/不可选|已约|已满|禁用|disabled|disable|unavailable|booked|sold|reserved/i.test(combined)) {
+                  return { state: 'unavailable', reason: '格子标记为不可选' };
+                }
+
                 const hasGreen = colors.some(([r, g, b]) => isSelectedGreen(r, g, b));
                 if (/selected|active|checked|is-checked/i.test(combined) || hasGreen) {
                   return { state: 'selected', reason: '格子已选中' };
@@ -163,10 +167,6 @@ class BookingPageActions:
                 const hasBlue = colors.some(([r, g, b]) => isSelectableBlue(r, g, b));
                 if (/available|selectable|free|empty|enabled|optional|appointable/i.test(combined) || hasBlue) {
                   return { state: 'available', reason: '蓝色可选格子' };
-                }
-
-                if (/不可选|已约|已满|禁用|disabled|disable|unavailable|booked|sold|reserved/i.test(combined)) {
-                  return { state: 'unavailable', reason: '格子标记为不可选' };
                 }
 
                 const hasGray = colors.some(([r, g, b]) => isUnavailableGrey(r, g, b));

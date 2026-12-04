@@ -220,9 +220,10 @@ class RushApp(tk.Tk):
             f"已载入上次设置：{describe_rush_ui_state(state)}；"
             "日期始终按当天自动计算。"
         )
+        default_desc = describe_rush_ui_state(normalize_rush_ui_state())
         self._append_log(
-            "默认使用胡晓明网球场室内场，并按第一至第四时间依次尝试；"
-            "可继续新增到第七时间，并从末尾删除。"
+            f"初始默认值：{default_desc}；"
+            f"最多可设置 {MAX_RUSH_TIME_SLOTS} 个时间段并从末尾删除。"
             "胡晓明网球场可限定室外场（1-5、8）、室内场（6、7）或全部场地。"
             "关闭窗口时会记住当前设置，点“恢复默认”可回到初始值。"
         )
@@ -478,6 +479,12 @@ class RushApp(tk.Tk):
             self._drain_job = None
         if self.booker:
             self.booker.stop()
+        if (
+            self.booker_thread
+            and self.booker_thread.is_alive()
+            and self.booker_thread is not threading.current_thread()
+        ):
+            self.booker_thread.join(timeout=3.0)
         self._save_ui_state()
         super().destroy()
 

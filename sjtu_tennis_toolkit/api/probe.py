@@ -127,6 +127,13 @@ def run_api_probe(venue_key: str = "east", wait_login_seconds: int = 180) -> int
             target_date = today + dt.timedelta(days=1)
             dates_resp = client.date_list(url_id, str(motion_type["id"]), today)
             date_entries = dates_resp.get("data") or []
+            date_list_items = [
+                {k: ("<redacted>" if k == "dateId" else v) for k, v in entry.items()}
+                for entry in date_entries
+                if isinstance(entry, dict)
+            ]
+            print("[api-probe] date_list 全部条目（dateId 已脱敏）：", flush=True)
+            print(json.dumps(date_list_items, ensure_ascii=False, indent=2), flush=True)
             chosen_entry = next(
                 (
                     entry
@@ -141,7 +148,7 @@ def run_api_probe(venue_key: str = "east", wait_login_seconds: int = 180) -> int
 
             probed_date = dt.date.fromisoformat(str(chosen_entry["date"]))
             date_id = str(chosen_entry["dateId"])
-            print(f"[api-probe] 查询日期={probed_date.isoformat()} (dateId={date_id})")
+            print(f"[api-probe] 查询日期={probed_date.isoformat()} (dateId 已获取，长度={len(date_id)})")
 
             situation_resp = client.field_situation(
                 motion_type_id=str(motion_type["id"]),
@@ -223,8 +230,9 @@ def run_api_probe(venue_key: str = "east", wait_login_seconds: int = 180) -> int
                     "writeOffType": motion_type.get("writeOffType"),
                 },
                 "date_list_count": len(date_entries),
+                "date_list_items": date_list_items,
                 "probed_date": probed_date.isoformat(),
-                "date_id": date_id,
+                "date_id": "<redacted>",
                 "field_count": len(fields),
                 "field_keys": first_field_keys,
                 "price_list_item_keys": first_price_keys,

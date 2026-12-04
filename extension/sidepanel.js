@@ -158,7 +158,12 @@ $("add-time").addEventListener("click",()=>{
 });
 $("start").addEventListener("click",()=>{clearTimeout(saving);act("START",{mode,config:config()});});
 $("stop").addEventListener("click",()=>act("STOP"));$("resume").addEventListener("click",()=>act("RESUME"));$("stop-alarm").addEventListener("click",()=>act("STOP_ALARM"));
-$("open-venue").addEventListener("click",()=>act("OPEN_VENUE",{venue:mode==="rush"?f(rush,"venue").value:"huxiaoming"}));
+$("open-venue").addEventListener("click",()=>{
+  const venue=mode==="rush"
+    ? f(rush,"venue").value
+    : (monitor.querySelector('[name="venue"]:checked')?.value||"huxiaoming");
+  act("OPEN_VENUE",{venue});
+});
 $("reset").addEventListener("click",async()=>{clearTimeout(saving);const state=await act("RESET",{mode});if(state) {apply(state.settings);render(state);}});
 chrome.runtime.onMessage.addListener(message=>{if(message.type==="STATE_CHANGED") refresh();});
 setInterval(tickClock,1000);setInterval(refresh,3000);refresh();

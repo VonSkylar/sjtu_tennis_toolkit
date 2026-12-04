@@ -3,7 +3,7 @@
 ## 首次提交
 
 1. 用你选定的 Google 账号打开 [Chrome 商店开发者后台](https://chrome.google.com/webstore/devconsole/)。若尚未注册，阅读开发者条款、支付一次性注册费，验证联系邮箱，并启用 Google 两步验证。请在自己的浏览器完成这些步骤。
-2. 新建项目并上传 `sjtu-tennis-extension-1.0.8-chrome-web-store.zip`。商店资料填写下方文案，并上传图标和截图。若拿到的是提交资料合集，先解压合集，再上传里面的扩展 ZIP。仓库本地生成的扩展 ZIP 在 `dist/`，图片在 `dist/chrome-web-store/`。申请审核前在 **分发 → 可见性** 选择 **Public（公开）**，保持免费。
+2. 新建项目并上传 `sjtu-tennis-extension-1.1.0-chrome-web-store.zip`。商店资料填写下方文案，并上传图标和截图。若拿到的是提交资料合集，先解压合集，再上传里面的扩展 ZIP。仓库本地生成的扩展 ZIP 在 `dist/`，图片在 `dist/chrome-web-store/`。申请审核前在 **分发 → 可见性** 选择 **Public（公开）**，保持免费。
 3. 提交审核。审核通过并发布后，在 Windows 和 Mac 用 Chrome 打开该项目的商店链接安装。原来加载了开发版的 Chrome，先停止任务、记下配置并停用开发版，再使用商店版。
 
 官方说明：[开发者注册](https://developer.chrome.com/docs/webstore/register) · [分发设置](https://developer.chrome.com/docs/webstore/cws-dashboard-distribution) · [提交审核](https://developer.chrome.com/docs/webstore/publish)
@@ -22,7 +22,7 @@
 >
 > 空场监控：按场馆、日期、时段和场地范围检查空场，发现空场时发送本机通知并播放提示音。只想接收提醒时，请先关闭默认开启的「唯一空场自动下单」。开启时，一轮只有一个符合条件的场次才会自动提交；多个场次只提醒。
 >
-> 定时抢场：选择放场时间、优先时段与场地后启动。到时间后，扩展会通过学校网页自动尝试提交预约，明确成功后不再提交其他场次。
+> 定时抢场：选择放场时间、优先时段、场地与下单方式后启动。默认通过学校同源网页接口加密直连提交预约（遇人工验证码或连续服务器错误时自动切回页面点击模式），明确成功后不再提交其他场次。
 >
 > 你需要在学校网页正常登录并自行处理验证码。使用自动预约前，请先查看学校预约规则及须知；扩展可根据所选任务勾选须知并提交订单。结果以学校订单列表为准，扩展不会自动支付。
 >

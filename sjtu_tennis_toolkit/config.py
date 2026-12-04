@@ -206,30 +206,40 @@ def parse_dates(text: str) -> tuple[dt.date, ...]:
     if not value:
         raise ValueError("请至少输入一个日期")
 
-    range_parts = re.split(r"\s*(?:~|至|到)\s*", value)
-    if len(range_parts) == 2:
-        start = parse_date(range_parts[0])
-        end = parse_date(range_parts[1])
-        if end < start:
-            raise ValueError("日期范围的结束日期必须晚于或等于开始日期")
-        days = (end - start).days + 1
-        if days > MAX_MONITOR_DATES:
-            raise ValueError(f"一次最多监控 {MAX_MONITOR_DATES} 天")
-        return tuple(start + dt.timedelta(days=offset) for offset in range(days))
-    if len(range_parts) > 2:
-        raise ValueError("日期范围格式应为 2026-05-11~2026-05-18")
+    normalized = re.sub(r"\s*(?:~|～|至|到)\s*", "~", value)
+    parts = [part for part in re.split(r"[,，;；\s]+", normalized) if part]
+    if not parts:
+        raise ValueError("请至少输入一个日期")
 
-    parts = [part for part in re.split(r"[,，;；\s]+", value) if part]
     dates: list[dt.date] = []
     seen: set[dt.date] = set()
     for part in parts:
-        date = parse_date(part)
-        if date not in seen:
-            seen.add(date)
-            dates.append(date)
+        range_parts = part.split("~")
+        if len(range_parts) > 2:
+            raise ValueError("日期范围格式应为 2026-05-11~2026-05-18")
+        if len(range_parts) == 2:
+            start = parse_date(range_parts[0])
+            end = parse_date(range_parts[1])
+            if end < start:
+                raise ValueError("日期范围的结束日期必须晚于或等于开始日期")
+            days = (end - start).days + 1
+            if days > MAX_MONITOR_DATES:
+                raise ValueError(f"一次最多监控 {MAX_MONITOR_DATES} 天")
+            for offset in range(days):
+                date = start + dt.timedelta(days=offset)
+                if date not in seen:
+                    seen.add(date)
+                    dates.append(date)
+                    if len(dates) > MAX_MONITOR_DATES:
+                        raise ValueError(f"一次最多监控 {MAX_MONITOR_DATES} 天")
+        else:
+            date = parse_date(range_parts[0])
+            if date not in seen:
+                seen.add(date)
+                dates.append(date)
+                if len(dates) > MAX_MONITOR_DATES:
+                    raise ValueError(f"一次最多监控 {MAX_MONITOR_DATES} 天")
 
-    if len(dates) > MAX_MONITOR_DATES:
-        raise ValueError(f"一次最多监控 {MAX_MONITOR_DATES} 天")
     return tuple(dates)
 
 
