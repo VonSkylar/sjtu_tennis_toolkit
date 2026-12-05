@@ -82,7 +82,7 @@ export class Controller {
     this.starting=true;
     try {
     await this.save(mode,raw);await this.stopAlarm();
-    const rushExtra=mode==="rush"?{apiMode:config.submitMode==="api",apiState:null,apiCandidates:[],apiCandidateIndex:0,apiServerErrors:0,apiPreChecked:false}:{};
+    const rushExtra=mode==="rush"?{apiMode:config.submitMode==="api",apiState:null,apiCandidates:[],apiCandidateIndex:0,apiServerErrors:0,apiGridErrors:0,apiPreChecked:false}:{};
     const t={id:uid(),mode,config,active:true,status:"preparing",message:"准备预约页面",phase:"prepare",tabs:{},cursor:{},roundIndex:0,roundSlots:[],roundChecked:[],roundMisses:0,seq:0,revision:0,logs:[],slots:[],attempt:null,attempts:{},autoHalted:false,alarming:false,nextAt:this.now(),createdAt:this.now(),lastCheck:null,...rushExtra};
     this.task=t;this.log(t,`开始${mode==="rush"?"定时抢场":"空场监控"}，所有日期和时间均为北京时间`);
     await this.persist(t);this.schedule(t.nextAt);return this.snapshot();
@@ -168,7 +168,8 @@ export class Controller {
     const seq=++t.seq,commandId=`${t.id}:${seq}`;
     t.pending={action,tabId,commandId,documentId:hello.documentId,authorized:false};await this.persist(t);this.check(t);
     try {
-      const result=await this.send(tabId,{type:"AGENT_COMMAND",runId:t.id,commandId,seq,documentId:hello.documentId,action,...data,venueId:VENUES[key].id,venueName:VENUES[key].name});
+      const sendTimeout=action.startsWith("api_")?(API_CONFIG.ipcTimeoutMs||22000):7000;
+      const result=await this.send(tabId,{type:"AGENT_COMMAND",runId:t.id,commandId,seq,documentId:hello.documentId,action,...data,venueId:VENUES[key].id,venueName:VENUES[key].name},sendTimeout);
       this.check(t);
       if(result?.documentId!==hello.documentId) return {kind:"loading",message:"页面已刷新，等待重新连接"};
       if(t.attempt&&result.orderNotices?.length) {
@@ -232,7 +233,10 @@ export class Controller {
       }
       this.log(t,result.message);t.recover={key,phase:t.phase};t.phase="recover";t.status="running";t.message="请求频繁，等待一秒后刷新";t.nextAt=this.now()+1000;return false;
     }
-    if(result.kind==="loading") {t.message=result.message||"等待学校页面加载";t.nextAt=this.now()+500;return false;}
+    if(result.kind==="loading") {
+      if(t.mode==="rush"&&t.apiMode) this.log(t,result.message||"等待接口响应");
+      t.message=result.message||"等待学校页面加载";t.nextAt=this.now()+500;return false;
+    }
     return true;
   }
   async pump() {
@@ -378,10 +382,26 @@ export class Controller {
       }
       const courts=courtOrder(key,c.scope,c.court);
       const res=await this.call(t,key,"api_grid",{motionTypeId:t.apiState.motionType.id,targetDate:c.targetDate,apiVenueId:t.apiState.venueId,dateId:t.apiState.dateId,times:c.times,courts});
+      if(res.apiError) {
+        t.apiGridErrors=(t.apiGridErrors||0)+1;
+        if(t.apiGridErrors>=2) {
+          t.apiGridErrors=0;t.apiState.dateId=null;t.phase="api_dates";
+          this.log(t,"查询空场连续异常，重新获取目标日期 dateId");
+          t.nextAt=this.now()+API_CONFIG.pollIntervalsMs.grid;return;
+        }
+      } else if(res.kind==="ready") {
+        t.apiGridErrors=0;
+      }
       if(!await this.health(t,res,key)) return;
       t.apiCandidates=res.candidates||[];t.apiCandidateIndex=0;
       if(!t.apiCandidates.length) {
-        t.message="暂无符合条件的空场，继续轮询";
+        const count=res.fieldCount;
+        const msg=count===0?"查询空场返回 0 片场地，继续轮询":`已查空场（${count??"?"} 片场地），目标时段暂无空位，继续轮询`;
+        t.message=msg;
+        if(!t.lastApiEmptyLogAt||this.now()-t.lastApiEmptyLogAt>=5000) {
+          t.lastApiEmptyLogAt=this.now();
+          this.log(t,msg);
+        }
         t.nextAt=this.now()+API_CONFIG.pollIntervalsMs.grid;return;
       }
       await this.apiSubmitStep(t,t.apiCandidates[0]);return;
@@ -422,7 +442,7 @@ export class Controller {
     await this.persist(t);this.check(t);
     const res=await this.call(t,key,"api_submit",{slot,fieldId:candidate.fieldId,targetDate:c.targetDate,apiVenueId:t.apiState.venueId,motionType:t.apiState.motionType});
     t.attempt=null;
-    if(res.kind==="loading") {await this.unknown(t,"接口提交期间页面连接中断，请核对学校订单");return;}
+    if(res.kind==="loading") {await this.unknown(t,res.timedOut?"接口提交超时，请核对学校订单":"接口提交期间页面连接中断，请核对学校订单");return;}
     if(res.kind==="unavailable") {
       this.log(t,`${slot.court} ${slot.hour} 当前不可用，尝试下一个`);
       t.apiCandidateIndex++;t.nextAt=this.now();return;

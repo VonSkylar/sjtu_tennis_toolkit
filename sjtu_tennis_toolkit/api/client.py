@@ -25,8 +25,8 @@ from sjtu_tennis_toolkit.exceptions import (
 
 SCHOOL_ORIGIN = BOOKING_RULES["schoolOrigin"]
 DEFAULT_REFERER = f"{SCHOOL_ORIGIN}/pc/"
-DEFAULT_TIMEOUT_MS = 8000
 _API_RULES = BOOKING_RULES["api"]
+DEFAULT_TIMEOUT_MS = int(_API_RULES["requestTimeoutMs"])
 _ENDPOINTS = _API_RULES["endpoints"]
 _DAILY_KEYWORDS = tuple(_API_RULES["rateLimitKeywords"]["daily"])
 _FREQUENT_KEYWORDS = tuple(_API_RULES["rateLimitKeywords"]["frequent"])

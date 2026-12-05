@@ -68,6 +68,8 @@
     },
     "serverErrorKeywords": ["服务器错误"],
     "consecutiveServerErrorLimit": 3,
+    "requestTimeoutMs": 18000,
+    "ipcTimeoutMs": 22000,
     "pollIntervalsMs": {
       "date": 400,
       "grid": 400,

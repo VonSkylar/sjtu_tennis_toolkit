@@ -308,7 +308,7 @@
     return id;
   }
 
-  async function fetchJson(path, { method = "GET", headers = {}, body = null, timeoutMs = 8000, suppressFrequent = false } = {}) {
+  async function fetchJson(path, { method = "GET", headers = {}, body = null, timeoutMs = apiRules().requestTimeoutMs || 18000, suppressFrequent = false } = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -340,7 +340,7 @@
         return { kind: "login", message: "请在学校页面完成登录" };
       }
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-        throw Error("接口返回格式异常");
+        return { kind: "loading", message: "接口返回格式异常，正在重试" };
       }
       const msg = String(payload.msg || "");
       if (isDailyLimitMessage(msg)) {
@@ -350,6 +350,11 @@
         return { kind: "frequent", message: `学校系统提示：${msg}` };
       }
       return { kind: "ready", payload, clockOffsetSeconds };
+    } catch (err) {
+      if (err?.name === "AbortError") {
+        return { kind: "loading", message: "学校接口响应超时，正在重试", timedOut: true };
+      }
+      return { kind: "loading", message: `接口请求失败：${err?.message || err}` };
     } finally {
       clearTimeout(timer);
     }
@@ -411,7 +416,11 @@
     });
     if (res.kind !== "ready") return res;
     if (res.payload.code !== 0 && res.payload.code !== "0") {
-      return { kind: "loading", message: res.payload.msg || "查询场地失败" };
+      return {
+        kind: "loading",
+        message: `查询空场失败（code=${res.payload.code}）：${res.payload.msg || ""}`,
+        apiError: true,
+      };
     }
     const fields = Array.isArray(res.payload.data) ? res.payload.data : [];
     const byCourt = new Map();
@@ -430,7 +439,7 @@
         }
       }
     }
-    return { kind: "ready", fields, candidates };
+    return { kind: "ready", fields, fieldCount: fields.length, candidates };
   }
 
   async function confirmOrder(payload) {

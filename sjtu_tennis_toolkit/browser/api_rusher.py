@@ -231,6 +231,7 @@ class ApiRushBooker(RushBooker):
         url_id = _venue_url_id(config.venue.key)
         target_date_str = config.target_date.isoformat()
         date_id: str | None = None
+        grid_error_count = 0
         self._consecutive_server_errors = 0
         self._fallback_reason = None
 
@@ -263,10 +264,16 @@ class ApiRushBooker(RushBooker):
                     date_id=date_id,
                 )
                 if situation_resp.get("code") not in (0, "0"):
+                    grid_error_count += 1
                     self._log_attempt_wait(f"查询场地失败：{situation_resp.get('msg') or situation_resp}")
+                    if grid_error_count >= 2:
+                        self.events.put(("log", "查询空场连续异常，重新获取目标日期 dateId。"))
+                        date_id = None
+                        grid_error_count = 0
                     self._wait_interruptibly(_GRID_POLL_INTERVAL_SECONDS)
                     continue
 
+                grid_error_count = 0
                 raw_fields = situation_resp.get("data")
                 if not isinstance(raw_fields, list) or not raw_fields:
                     self._log_attempt_wait("场地列表暂为空，继续轮询。")

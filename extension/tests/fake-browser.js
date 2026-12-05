@@ -28,7 +28,7 @@ export function environment() {
         if(m.action==="api_warmup") return {...response,kind:"ready",venueId:"venue-east",motionType:{id:"mt-1",name:"网球",tension:"3"},clockOffsetSeconds:-1.1};
         if(m.action==="api_check_user") return {...response,kind:"ready"};
         if(m.action==="api_dates") return {...response,kind:"ready",found:env.apiDateFound,dateId:env.apiDateFound?"d-1":null};
-        if(m.action==="api_grid") return {...response,kind:"ready",candidates:[...env.apiCandidates]};
+        if(m.action==="api_grid") return {...response,kind:"ready",fieldCount:env.apiFieldCount??8,candidates:[...env.apiCandidates]};
         if(m.action==="api_submit") {
           const permit=await env.controller.authorize({runId:m.runId,commandId:m.commandId,documentId:m.documentId},{tab:{id},frameId:0});
           if(!permit.ok) return {...response,kind:"unknown",clicked:false};

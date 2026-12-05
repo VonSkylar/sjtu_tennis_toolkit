@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {environment} from "./fake-browser.js";
-import {VENUES,SCHOOL,RUSH_DEFAULTS} from "../rules.js";
+import {VENUES,SCHOOL,RUSH_DEFAULTS,API_CONFIG} from "../rules.js";
 test("监控恰好一个候选自动提交一次，成功后继续监控但不再提交",async()=>{
   const e=environment();await e.controller.start("monitor",e.monitor);await e.until(()=>e.controller.task.autoHalted);
   assert.equal(e.submits,1);assert.equal(e.controller.task.active,true);
@@ -238,4 +238,53 @@ test("接口直连遇到频繁提示等待一秒而不刷新标签页",async()=>
   await e.until(()=>!e.controller.task.active);
   assert.equal(e.controller.task.status,"success");
   assert.equal(e.trace.filter(x=>x.action==="reload").length,0);
+});
+test("接口直连命令使用大于请求超时的 IPC 超时（22000ms）",async()=>{
+  const e=environment();
+  const timeouts=[];
+  const origSend=e.controller.send.bind(e.controller);
+  e.controller.send=async(tabId,message,timeout=7000)=>{
+    if(message.type==="AGENT_COMMAND") timeouts.push({action:message.action,timeout});
+    return origSend(tabId,message,timeout);
+  };
+  await e.controller.start("rush",e.apiRush);
+  await e.until(()=>!e.controller.task.active);
+  const gridTimeout=timeouts.find(x=>x.action==="api_grid");
+  const submitTimeout=timeouts.find(x=>x.action==="api_submit");
+  assert.ok(gridTimeout&&gridTimeout.timeout===API_CONFIG.ipcTimeoutMs&&gridTimeout.timeout>API_CONFIG.requestTimeoutMs);
+  assert.ok(submitTimeout&&submitTimeout.timeout===API_CONFIG.ipcTimeoutMs&&submitTimeout.timeout>API_CONFIG.requestTimeoutMs);
+});
+test("接口直连查空场连续两次返回错误时清空 dateId 重新获取并记录日志",async()=>{
+  const e=environment();
+  let gridCalls=0;
+  const origSend=e.api.tabs.sendMessage;
+  e.api.tabs.sendMessage=async(id,m)=>{
+    if(m.type==="AGENT_COMMAND"&&m.action==="api_grid") {
+      gridCalls++;
+      if(gridCalls<=2) return {ok:true,documentId:"doc"+id,kind:"loading",message:"查询空场失败（code=500）：签名异常",apiError:true};
+    }
+    return origSend(id,m);
+  };
+  await e.controller.start("rush",e.apiRush);
+  await e.until(()=>!e.controller.task.active);
+  assert.equal(e.controller.task.status,"success");
+  assert.equal(e.trace.filter(x=>x.action==="api_dates").length,2);
+  assert.ok(e.controller.task.logs.some(x=>x.text.includes("查询空场失败")));
+  assert.ok(e.controller.task.logs.some(x=>x.text.includes("重新获取目标日期 dateId")));
+});
+test("接口直连查到 0 个空位时记录轮询日志而非静默",async()=>{
+  const e=environment();
+  let gridCalls=0;
+  const origSend=e.api.tabs.sendMessage;
+  e.api.tabs.sendMessage=async(id,m)=>{
+    if(m.type==="AGENT_COMMAND"&&m.action==="api_grid") {
+      gridCalls++;
+      if(gridCalls===1) return {ok:true,documentId:"doc"+id,kind:"ready",fieldCount:8,candidates:[]};
+    }
+    return origSend(id,m);
+  };
+  await e.controller.start("rush",e.apiRush);
+  await e.until(()=>!e.controller.task.active);
+  assert.equal(e.controller.task.status,"success");
+  assert.ok(e.controller.task.logs.some(x=>x.text.includes("目标时段暂无空位")));
 });
