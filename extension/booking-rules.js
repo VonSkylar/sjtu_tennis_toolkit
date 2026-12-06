@@ -93,8 +93,8 @@ globalThis.SJTU_BOOKING_RULES = {
       "服务器错误"
     ],
     "consecutiveServerErrorLimit": 3,
-    "requestTimeoutMs": 18000,
-    "ipcTimeoutMs": 22000,
+    "requestTimeoutMs": 22000,
+    "ipcTimeoutMs": 26000,
     "pollIntervalsMs": {
       "date": 400,
       "grid": 400,

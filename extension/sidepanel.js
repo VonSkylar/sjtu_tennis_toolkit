@@ -99,6 +99,49 @@ function setMode(next) {
   chrome.storage.local.set({uiMode:mode});error();if(snapshot) render(snapshot);
 }
 const statusNames={preparing:"准备中",login:"等待登录",manual:"需要操作",running:"运行中",waiting:"等待放场",stopped:"已停止",expired:"已结束",failed:"未抢到",success:"已下单",unknown:"请核对订单",limited:"请求已达上限"};
+let copyResetTimer=null;
+function resolveLogSource(state) {
+  if(state?.task?.logs?.length) return {logs:state.task.logs,meta:state.task,isArchived:false};
+  if(state?.lastRush?.logs?.length) return {logs:state.lastRush.logs,meta:state.lastRush,isArchived:true};
+  return {logs:[],meta:null,isArchived:false};
+}
+function formatLogsForCopy(state) {
+  const {logs,meta,isArchived}=resolveLogSource(state);
+  if(!logs.length) return "";
+  const lines=[];
+  if(meta) {
+    const modeLabel=meta.mode==="rush"?"定时抢场":"空场监控";
+    const statusLabel=statusNames[meta.status]||"运行中";
+    if(isArchived) {
+      const target=meta.targetDate?` · 目标 ${meta.targetDate}`:"";
+      lines.push(`[${meta.date||""} ${modeLabel}${meta.venueName?` · ${meta.venueName}`:""}${target} · ${statusLabel}]`.trim());
+    }else {
+      lines.push(`[${modeLabel} · ${statusLabel}]`);
+    }
+  }
+  for(const entry of logs) lines.push(`${entry.time} ${entry.text}`);
+  return lines.join("\n");
+}
+async function copyText(text) {
+  if(navigator.clipboard?.writeText) {
+    try {await navigator.clipboard.writeText(text);return;}catch {}
+  }
+  const area=document.createElement("textarea");
+  area.value=text;area.setAttribute("readonly","");area.style.cssText="position:fixed;left:-9999px;opacity:0";
+  document.body.append(area);area.select();
+  const ok=document.execCommand("copy");area.remove();
+  if(!ok) throw Error("剪贴板不可用");
+}
+async function copyLogs() {
+  const text=formatLogsForCopy(snapshot);
+  if(!text) return;
+  try {
+    await copyText(text);
+    const btn=$("copy-logs");btn.textContent="已复制";
+    clearTimeout(copyResetTimer);
+    copyResetTimer=setTimeout(()=>{btn.textContent="复制日志";},1500);
+  }catch(e) {error(e.message);}
+}
 function render(state) {
   snapshot=state;const t=state.task,active=Boolean(t?.active),cooldown=state.cooldown>Date.now();
   if(initialized&&useDefaultDates&&state.settings.monitor.useDefaultDates) {
@@ -111,7 +154,12 @@ function render(state) {
   $("status-detail").textContent=active?`${t.mode==="monitor"?"监控":"抢场"}任务运行中 · 侧边栏可关闭`:"关闭侧边栏不会停止任务";
   $("start").textContent=mode==="monitor"?"开始监控":"开始抢场";$("start").disabled=active||cooldown||requestBusy;
   $("stop").disabled=!active||requestBusy;$("resume").hidden=!(active&&t.status==="manual");
-  $("stop-alarm").disabled=!t?.alarming;$("reset").disabled=active&&(t.mode==="rush"||Boolean(t.attempt));
+  const alarming=Boolean(t?.alarming);
+  $("alarm-banner").hidden=!alarming;
+  $("stop-alarm-banner").disabled=requestBusy;
+  $("stop-alarm").disabled=requestBusy;
+  $("stop-alarm").classList.toggle("alerting",alarming);
+  $("reset").disabled=requestBusy||(active&&(t.mode==="rush"||Boolean(t.attempt)));
   const lockRush=active&&t.mode==="rush",lockMonitor=active&&Boolean(t.attempt);
   for(const el of rush.querySelectorAll("input,select,button")) el.disabled=lockRush;
   for(const el of monitor.querySelectorAll("input,select,textarea")) el.disabled=lockMonitor;
@@ -124,12 +172,13 @@ function render(state) {
     if(!slots.length) {const p=document.createElement("p");p.className="empty";p.textContent="符合条件的场次会显示在这里。";$("slots").append(p);}
     for(const slot of slots) {const row=document.createElement("div");row.className="slot";const info=document.createElement("div"),title=document.createElement("strong"),date=document.createElement("small"),time=document.createElement("span");title.textContent=`${VENUES[slot.venue].name} · ${slot.court}`;date.textContent=slot.date;time.textContent=`${slot.hour}–${String(Number(slot.hour.slice(0,2))+1).padStart(2,"0")}:00`;info.append(title,date);row.append(info,time);$("slots").append(row);}
   }
-  const logs=t?.logs||[],signature=JSON.stringify(logs);
+  const {logs,meta,isArchived}=resolveLogSource(state),signature=JSON.stringify({isArchived,logs});
+  $("copy-logs").disabled=!logs.length;
   if(signature!==lastLogs) {lastLogs=signature;const box=$("logs"),follow=box.scrollHeight-box.scrollTop-box.clientHeight<40;box.replaceChildren();
     if(!logs.length) {const p=document.createElement("p");p.className="empty";p.textContent="准备就绪，等待开始。";box.append(p);}
     for(const entry of logs) {const row=document.createElement("div");row.className="log-line";const time=document.createElement("time"),text=document.createElement("span");time.textContent=entry.time;text.textContent=entry.text;row.append(time,text);box.append(row);}if(follow) box.scrollTop=box.scrollHeight;
   }
-  $("last-check").textContent=t?.lastCheck?`最近 ${chinaTime(t.lastCheck)}`:"尚未检查";tickClock();
+  $("last-check").textContent=t?.lastCheck?`最近 ${chinaTime(t.lastCheck)}`:isArchived?`上次抢场 ${meta.date}`:t?.mode==="rush"&&t?.logs?.length?"本次抢场":"尚未检查";tickClock();
 }
 function tickClock() {
   $("clock").textContent=`北京时间 ${chinaTime()}`;$("target-date").textContent=rushTargetDate();
@@ -157,7 +206,7 @@ $("add-time").addEventListener("click",()=>{
   if(next) {$("time-rows").append(timeRow(next));numberRows();changed();}
 });
 $("start").addEventListener("click",()=>{clearTimeout(saving);act("START",{mode,config:config()});});
-$("stop").addEventListener("click",()=>act("STOP"));$("resume").addEventListener("click",()=>act("RESUME"));$("stop-alarm").addEventListener("click",()=>act("STOP_ALARM"));
+$("stop").addEventListener("click",()=>act("STOP"));$("resume").addEventListener("click",()=>act("RESUME"));$("stop-alarm").addEventListener("click",()=>act("STOP_ALARM"));$("stop-alarm-banner").addEventListener("click",()=>act("STOP_ALARM"));$("copy-logs").addEventListener("click",copyLogs);
 $("open-venue").addEventListener("click",()=>{
   const venue=mode==="rush"
     ? f(rush,"venue").value

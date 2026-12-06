@@ -4,14 +4,15 @@ const clone=value=>structuredClone(value);
 const uid=()=>crypto.randomUUID();
 const automaticMonitorDefaults=now=>({...monitorDefaults(now),useDefaultDates:true});
 const orderNoticeStages={select:"选场",open_order:"打开下单",accept:"确认须知",submit:"提交订单",result:"核对结果"};
+export const ALARM_AUTO_STOP_MS=20000;
 export class Controller {
   constructor(api,{now=()=>Date.now(),setTimer=(fn,ms)=>setTimeout(fn,ms),clearTimer=id=>clearTimeout(id)}={}) {
     this.api=api;this.now=now;this.setTimer=setTimer;this.clearTimer=clearTimer;
-    this.task=null;this.settings=null;this.timer=null;this.busy=false;this.initializing=null;this.starting=false;this.stopping=false;
+    this.task=null;this.settings=null;this.lastRush=null;this.lastSavedRushSig="";this.timer=null;this.alarmTimer=null;this.busy=false;this.initializing=null;this.starting=false;this.stopping=false;
   }
   async init() {
     if(!this.initializing) this.initializing=(async()=>{
-      const [local,session]=await Promise.all([this.api.storage.local.get(["settings","cooldown"]),this.api.storage.session.get("task")]);
+      const [local,session]=await Promise.all([this.api.storage.local.get(["settings","cooldown","lastRush"]),this.api.storage.session.get("task")]);
       const now=this.now();
       const defaults={monitor:automaticMonitorDefaults(now),rush:clone(RUSH_DEFAULTS)};
       this.settings={...defaults,...local.settings};
@@ -35,8 +36,12 @@ export class Controller {
         } catch {this.settings[mode]=defaults[mode];}
       }
       if(migrated) await this.api.storage.local.set({settings:this.settings});
-      this.cooldown=Number.isFinite(local.cooldown)?local.cooldown:0;this.task=session.task||null;
+      this.cooldown=Number.isFinite(local.cooldown)?local.cooldown:0;this.lastRush=local.lastRush||null;this.task=session.task||null;
       if(this.task?.active) this.schedule(Math.max(this.now(),this.task.nextAt||0));
+      if(this.task?.alarming) {
+        if(this.task.alarmUntil&&this.now()>=this.task.alarmUntil) await this.stopAlarm();
+        else this.scheduleAlarmAutoStop(Math.max(1,(this.task.alarmUntil||this.now()+ALARM_AUTO_STOP_MS)-this.now()));
+      }
     })();
     return this.initializing;
   }
@@ -46,9 +51,21 @@ export class Controller {
     const last=t.logs.at(-1);if(last?.text===text&&this.now()-last.at<3000) return;
     t.logs.push({at:this.now(),time:chinaTime(this.now()),text});t.logs=t.logs.slice(-180);
   }
+  scheduleAlarmAutoStop(delayMs) {
+    if(this.alarmTimer!==null) this.clearTimer(this.alarmTimer);
+    this.alarmTimer=this.setTimer(()=>{this.alarmTimer=null;this.stopAlarm().catch(()=>{});},Math.max(1,delayMs));
+  }
   async persist(t=this.task) {
     if(this.task!==t) return;
     await this.api.storage.session.set({task:clone(t)});
+    if(t?.mode==="rush"&&t.logs?.length) {
+      const sig=`${t.id}|${t.status}|${t.message}|${t.logs.length}|${t.logs.at(-1)?.at||0}`;
+      if(sig!==this.lastSavedRushSig) {
+        this.lastSavedRushSig=sig;
+        this.lastRush={id:t.id,mode:"rush",date:chinaDate(t.createdAt||this.now()),targetDate:t.config?.targetDate||"",venue:t.config?.venue||"",venueName:VENUES[t.config?.venue]?.name||"",status:t.status,message:t.message,logs:clone(t.logs)};
+        await this.api.storage.local.set({lastRush:clone(this.lastRush)});
+      }
+    }
     this.broadcast();
   }
   broadcast() {this.api.runtime.sendMessage({type:"STATE_CHANGED"}).catch(()=>{});}
@@ -58,7 +75,7 @@ export class Controller {
     if(settings.monitor.useDefaultDates) {
       settings.monitor.dateText=task?.active&&task.mode==="monitor"?task.config.dateText:defaultDateText(now);
     }
-    return {settings,task,cooldown:this.cooldown,now};
+    return {settings,task,lastRush:clone(this.lastRush),cooldown:this.cooldown,now};
   }
   async save(mode,raw) {
     await this.init();const config=validateConfig(mode,raw,this.now());
@@ -112,7 +129,12 @@ export class Controller {
     if(delay<30000) this.timer=this.setTimer(()=>{this.timer=null;this.pump();},delay);
   }
   async wake() {await this.init();const t=this.task;if(t?.active) this.schedule(Math.min(t.nextAt||this.now(),this.now()));}
-  async onAlarm(name) {if(name.startsWith("sjtu-")) {await this.init();if(this.task?.active) await this.pump();}}
+  async onAlarm(name) {
+    if(!name.startsWith("sjtu-")) return;
+    await this.init();
+    if(this.task?.alarming&&this.task.alarmUntil&&this.now()>=this.task.alarmUntil) await this.stopAlarm();
+    if(this.task?.active) await this.pump();
+  }
   async removed(tabId) {await this.init();if(this.task?.active&&Object.values(this.task.tabs).includes(tabId)) await this.stop("预约标签页已关闭，任务停止");}
   async ready(sender) {
     await this.init();if(sender.frameId!==0) return;
@@ -168,7 +190,7 @@ export class Controller {
     const seq=++t.seq,commandId=`${t.id}:${seq}`;
     t.pending={action,tabId,commandId,documentId:hello.documentId,authorized:false};await this.persist(t);this.check(t);
     try {
-      const sendTimeout=action.startsWith("api_")?(API_CONFIG.ipcTimeoutMs||22000):7000;
+      const sendTimeout=action.startsWith("api_")?(API_CONFIG.ipcTimeoutMs||26000):7000;
       const result=await this.send(tabId,{type:"AGENT_COMMAND",runId:t.id,commandId,seq,documentId:hello.documentId,action,...data,venueId:VENUES[key].id,venueName:VENUES[key].name},sendTimeout);
       this.check(t);
       if(result?.documentId!==hello.documentId) return {kind:"loading",message:"页面已刷新，等待重新连接"};
@@ -194,20 +216,25 @@ export class Controller {
   async notify(t,message,sound=true) {
     if(this.task!==t||t.status==="stopped") return;
     try {await this.api.notifications.create("sjtu-result",{type:"basic",iconUrl:this.api.runtime.getURL("icons/icon128.png"),title:"网球预约助手",message});}catch {this.log(t,"系统通知不可用，请查看插件状态和学校页面");}
-    if(sound) {
+    const playSound=Boolean(sound)&&t.mode!=="rush";
+    if(playSound) {
       try {
         if(this.task!==t||t.status==="stopped") return;
         if(!await this.api.offscreen.hasDocument()) await this.api.offscreen.createDocument({url:"offscreen.html",reasons:["AUDIO_PLAYBACK"],justification:"发现目标空场时播放可手动停止的提示音"});
         if(this.task!==t||t.status==="stopped") return;
-        const playing=await this.api.runtime.sendMessage({type:"AUDIO_START",target:"audio"});
-        if(!playing?.ok) throw Error("音频未能播放");t.alarming=true;
+        const playing=await this.api.runtime.sendMessage({type:"AUDIO_START",target:"audio",durationMs:ALARM_AUTO_STOP_MS});
+        if(!playing?.ok) throw Error("音频未能播放");
+        t.alarming=true;t.alarmUntil=this.now()+ALARM_AUTO_STOP_MS;
+        this.scheduleAlarmAutoStop(ALARM_AUTO_STOP_MS);
       }catch {this.log(t,"提示音不可用，已保留系统通知和候选空场");}
     }
     await this.persist(t);
   }
   async stopAlarm() {
+    if(this.alarmTimer!==null) {this.clearTimer(this.alarmTimer);this.alarmTimer=null;}
     try {if(await this.api.offscreen.hasDocument()) {await this.api.runtime.sendMessage({type:"AUDIO_STOP",target:"audio"});await this.api.offscreen.closeDocument();}}catch {}
-    if(this.task) {this.task.alarming=false;await this.persist(this.task);}
+    if(this.task) {this.task.alarming=false;this.task.alarmUntil=null;await this.persist(this.task);}
+    else this.broadcast();
     try {await this.api.notifications.clear("sjtu-result");}catch {}
   }
   resetRound(t) {t.roundIndex=0;t.roundSlots=[];t.roundChecked=[];t.roundMisses=0;}
@@ -450,14 +477,15 @@ export class Controller {
     if(!await this.health(t,res,key)) return;
     if(res.responseKind==="success") {
       t.apiServerErrors=0;t.autoHalted=true;
+      const orderId=String(res.data||"").trim();
+      this.log(t,`接口已返回订单号 ${orderId||"未知"}，正在核实订单…`);
+      await this.persist(t);
       const verify=await this.call(t,key,"api_verify_order",{orderId:res.data,targetDate:c.targetDate}).catch(()=>null);
       await this.api.tabs.update(t.tabs[key],{active:true}).catch(()=>{});
-      const orderId=String(res.data||"").trim();
       const msg=verify?.verified
         ? `已核实抢场成功（订单号 ${orderId}，状态 ${verify.orderState||"已生成"}）：${slotText(slot)}，请尽快付款`
         : `接口返回成功、订单号 ${orderId||"未知"}，请到我的订单确认并及时付款`;
       await this.finish(t,"success",msg);
-      await this.notify(t,msg);
       return;
     }
     if(res.responseKind==="captcha") {
@@ -506,7 +534,7 @@ export class Controller {
       if(result.kind==="loading"&&this.now()-a.submitAt<12000) {t.nextAt=this.now()+300;return;}
       if(result.kind==="success") {
         t.autoHalted=true;this.log(t,`学校页面已确认下单成功：${slotText(a.slot)}`);
-        if(t.mode==="rush") {await this.finish(t,"success",`已确认下单成功：${slotText(a.slot)}`);await this.notify(t,t.message);}
+        if(t.mode==="rush") {await this.finish(t,"success",`已确认下单成功：${slotText(a.slot)}`);}
         else {t.attempt=null;this.resetRound(t);t.phase="monitor";t.message="已确认下单成功；继续监控，自动下单已停止";t.nextAt=this.now()+t.config.interval*1000;await this.notify(t,t.message);}
         return;
       }
@@ -550,6 +578,7 @@ export class Controller {
       case "START": return this.start(m.mode,m.config);
       case "STOP": return this.stop();
       case "STOP_ALARM": await this.stopAlarm();return this.snapshot();
+      case "ALARM_ENDED": await this.stopAlarm();return this.snapshot();
       case "RESUME": return this.resume();
       case "OPEN_VENUE": await this.openVenue(m.venue);return this.snapshot();
       case "RESET": await this.save(m.mode,m.mode==="rush"?clone(RUSH_DEFAULTS):automaticMonitorDefaults(this.now()));return this.snapshot();

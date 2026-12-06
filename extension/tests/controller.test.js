@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {environment} from "./fake-browser.js";
 import {VENUES,SCHOOL,RUSH_DEFAULTS,API_CONFIG} from "../rules.js";
+import {ALARM_AUTO_STOP_MS} from "../controller.js";
 test("监控恰好一个候选自动提交一次，成功后继续监控但不再提交",async()=>{
   const e=environment();await e.controller.start("monitor",e.monitor);await e.until(()=>e.controller.task.autoHalted);
   assert.equal(e.submits,1);assert.equal(e.controller.task.active,true);
@@ -239,7 +240,7 @@ test("接口直连遇到频繁提示等待一秒而不刷新标签页",async()=>
   assert.equal(e.controller.task.status,"success");
   assert.equal(e.trace.filter(x=>x.action==="reload").length,0);
 });
-test("接口直连命令使用大于请求超时的 IPC 超时（22000ms）",async()=>{
+test("接口直连命令使用大于请求超时的 IPC 超时（26000ms）",async()=>{
   const e=environment();
   const timeouts=[];
   const origSend=e.controller.send.bind(e.controller);
@@ -287,4 +288,52 @@ test("接口直连查到 0 个空位时记录轮询日志而非静默",async()=>
   await e.until(()=>!e.controller.task.active);
   assert.equal(e.controller.task.status,"success");
   assert.ok(e.controller.task.logs.some(x=>x.text.includes("目标时段暂无空位")));
+});
+test("定时抢场成功（接口直连与页面点击）不触发提示音",async()=>{
+  const e1=environment();await e1.controller.start("rush",e1.apiRush);await e1.until(()=>!e1.controller.task.active);
+  assert.equal(e1.controller.task.status,"success");
+  assert.equal(Boolean(e1.controller.task.alarming),false);
+  assert.equal(e1.audioEvents.some(x=>x.type==="AUDIO_START"),false);
+
+  const e2=environment();await e2.controller.start("rush",e2.rush);await e2.until(()=>!e2.controller.task.active);
+  assert.equal(e2.controller.task.status,"success");
+  assert.equal(Boolean(e2.controller.task.alarming),false);
+  assert.equal(e2.audioEvents.some(x=>x.type==="AUDIO_START"),false);
+});
+test("监控提示音 20 秒后自动停止并关闭后台音频",async()=>{
+  const e=environment();e.slots.push({court:"场地7",hour:"19:00"});
+  await e.controller.start("monitor",e.monitor);
+  await e.until(()=>e.controller.task.alarming);
+  assert.equal(e.offscreenOpen,true);
+  const startEvent=e.audioEvents.find(x=>x.type==="AUDIO_START");
+  assert.equal(startEvent?.durationMs,ALARM_AUTO_STOP_MS);
+  const alarmTimer=[...e.timers.values()].find(x=>x.delay===ALARM_AUTO_STOP_MS);
+  assert.ok(alarmTimer);
+  e.setTime(e.now()+ALARM_AUTO_STOP_MS);
+  alarmTimer.fn();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(e.controller.task.alarming,false);
+  assert.equal(e.offscreenOpen,false);
+  assert.ok(e.audioEvents.some(x=>x.type==="AUDIO_STOP"));
+  assert.ok(e.audioEvents.some(x=>x.type==="closeDocument"));
+});
+test("无当前任务时点击停止报警仍可关闭残留后台音频",async()=>{
+  const e=environment();e.offscreenOpen=true;
+  await e.controller.init();
+  assert.equal(e.controller.task,null);
+  await e.controller.stopAlarm();
+  assert.equal(e.offscreenOpen,false);
+  assert.ok(e.audioEvents.some(x=>x.type==="AUDIO_STOP"));
+  assert.ok(e.audioEvents.some(x=>x.type==="closeDocument"));
+});
+test("抢场日志持久化到 lastRush，重启清空会话后仍可在 snapshot 中读取",async()=>{
+  const e=environment();await e.controller.start("rush",e.apiRush);await e.until(()=>!e.controller.task.active);
+  delete e.session.task;
+  e.newController();
+  const snap=await e.controller.snapshot();
+  assert.equal(snap.task,null);
+  assert.ok(snap.lastRush);
+  assert.equal(snap.lastRush.status,"success");
+  assert.ok(snap.lastRush.logs.some(x=>x.text.includes("接口已返回订单号")));
+  assert.ok(snap.lastRush.logs.some(x=>x.text.includes("已核实抢场成功")));
 });

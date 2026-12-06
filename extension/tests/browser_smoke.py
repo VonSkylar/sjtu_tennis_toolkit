@@ -178,6 +178,9 @@ def run():
         checked("real content script clicked and submitted fixture once", sum(e["action"] == "submit" for e in events) == 1)
         checked("monitor continues after confirmed success", value["task"]["active"])
         checked("alarm audio document started", value["task"]["alarming"])
+        checked("alarm banner is visible and utility stop button is highlighted",
+                panel.locator("#alarm-banner").is_visible()
+                and "alerting" in (panel.locator("#stop-alarm").get_attribute("class") or ""))
         checked("native sidepanel API configured", panel.evaluate("async()=>{const b=await chrome.sidePanel.getPanelBehavior();const o=await chrome.sidePanel.getOptions({});return b.openPanelOnActionClick && o.path==='sidepanel.html'}"))
         checked("notification API created an alert", panel.evaluate("async()=>Object.hasOwn(await chrome.notifications.getAll(),'sjtu-result')"))
         t=value["task"]
@@ -195,6 +198,7 @@ def run():
         panel.click("#stop-alarm")
         wait_for(lambda s: not s["task"]["alarming"])
         checked("stop alarm leaves monitoring active", state()["task"]["active"])
+        checked("alarm banner hides after stopping alarm", panel.locator("#alarm-banner").is_hidden())
         # Suspend/restart the actual MV3 service worker in this disposable browser.
         cdp = context.new_cdp_session(panel)
         cdp.send("ServiceWorker.enable")
@@ -271,6 +275,8 @@ def run():
         checked("priority buttons are disabled while the rush is active", True)
         result = wait_for(lambda s: not s["task"]["active"], timeout=30)
         checked("timed rush succeeds through real extension", result["task"]["status"] == "success")
+        checked("click rush does not trigger alarm sound or banner",
+                not result["task"].get("alarming") and panel.locator("#alarm-banner").is_hidden())
         checked("rush used court 4 and the moved first priority over another available time",
                 [(e["court"], e["hour"]) for e in events if e["action"] == "submit"] == [("场地4", "20:00")])
         send("STOP_ALARM")
@@ -322,6 +328,13 @@ def run():
         checked("api rush redirects to orderDetails and sets sessionStorage",
                 "#/orderDetails/0" in east.url
                 and east.evaluate("() => sessionStorage.getItem('newOrderDetailsId')") == "ord-smoke-1")
+        checked("api rush does not trigger alarm sound or banner",
+                not api_result.get("alarming") and panel.locator("#alarm-banner").is_hidden())
+        last_rush = state().get("lastRush")
+        checked("last rush log persists in local storage with copy button enabled",
+                bool(last_rush)
+                and any("已核实抢场成功" in row["text"] for row in last_rush["logs"])
+                and panel.locator("#copy-logs").is_enabled())
         send("STOP_ALARM")
         api_mock["enabled"] = False
         # The real content agent recognizes the daily limit and persists cooldown.

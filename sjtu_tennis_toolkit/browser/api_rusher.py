@@ -430,6 +430,7 @@ class ApiRushBooker(RushBooker):
         order_state = ""
 
         if order_id:
+            self.events.put(("log", f"接口已返回订单号 {order_id}，正在核实订单…"))
             try:
                 detail_resp = client.order_detail(order_id)
                 detail_data = detail_resp.get("data") or {}

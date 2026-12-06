@@ -308,7 +308,7 @@
     return id;
   }
 
-  async function fetchJson(path, { method = "GET", headers = {}, body = null, timeoutMs = apiRules().requestTimeoutMs || 18000, suppressFrequent = false } = {}) {
+  async function fetchJson(path, { method = "GET", headers = {}, body = null, timeoutMs = apiRules().requestTimeoutMs || 22000, suppressFrequent = false } = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {

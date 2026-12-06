@@ -4,15 +4,22 @@ export function environment() {
   let time=Date.parse("2026-10-31T11:59:58+08:00"),nextId=1,timerId=0;
   const local={},session={},tabs=new Map(),trace=[],timers=new Map(),alarms=new Map();
   const storage=store=>({get:async keys=>Object.fromEntries((Array.isArray(keys)?keys:[keys]).map(k=>[k,structuredClone(store[k])])),set:async values=>Object.assign(store,structuredClone(values))});
-  const env={now:()=>time,setTime:n=>{time=n;},local,session,tabs,trace,timers,alarms,
+  const env={now:()=>time,setTime:n=>{time=n;},local,session,tabs,trace,timers,alarms,audioEvents:[],offscreenOpen:false,
     outcome:"success",slots:[{court:"场地6",hour:"19:00"}],daily:false,frequent:0,manual:false,submits:0,
     apiCandidates:[{hour:"21:00",court:4,fieldId:"field-4"}],apiOutcomes:[],apiDateFound:true,apiSubmits:0,apiVerified:true};
   const api={
     storage:{local:storage(local),session:storage(session)},
-    runtime:{getURL:path=>"chrome-extension://test/"+path,sendMessage:async m=>m.type==="AUDIO_START"?{ok:true}:{}},
+    runtime:{getURL:path=>"chrome-extension://test/"+path,sendMessage:async m=>{
+      if(m.type==="AUDIO_START"||m.type==="AUDIO_STOP") env.audioEvents.push({type:m.type,durationMs:m.durationMs??null,at:time});
+      return m.type==="AUDIO_START"?{ok:true}:{};
+    }},
     alarms:{create:async(name,value)=>alarms.set(name,value),clear:async name=>alarms.delete(name)},
     notifications:{create:async()=>{},clear:async()=>{}},
-    offscreen:{hasDocument:async()=>false,createDocument:async()=>{},closeDocument:async()=>{}},
+    offscreen:{
+      hasDocument:async()=>env.offscreenOpen,
+      createDocument:async()=>{env.offscreenOpen=true;env.audioEvents.push({type:"createDocument",at:time});},
+      closeDocument:async()=>{env.offscreenOpen=false;env.audioEvents.push({type:"closeDocument",at:time});},
+    },
     tabs:{
       query:async()=>[...tabs.values()],get:async id=>{if(!tabs.has(id)) throw Error("closed");return tabs.get(id);},
       create:async data=>{const t={...data,id:nextId++};tabs.set(t.id,t);trace.push({action:"create",at:time});return t;},
