@@ -14,6 +14,7 @@ from sjtu_tennis_toolkit.browser.booking_actions import (
 from sjtu_tennis_toolkit.browser.js_snippets import grid_arguments, grid_probe
 from sjtu_tennis_toolkit.browser.monitor import VenueMonitor
 from sjtu_tennis_toolkit.config import (
+    china_now,
     is_rush_start_allowed,
     next_rate_limit_retry_time,
     rush_allowed_courts,
@@ -171,13 +172,13 @@ class RushBooker(VenueMonitor):
 
     def _wait_for_release_time(self, config: RushConfig) -> None:
         release_at = rush_release_datetime(release_time=config.release_time)
-        if dt.datetime.now() >= release_at:
+        if china_now() >= release_at:
             return
 
         self.events.put(("status", f"等待 {config.release_time.strftime('%H:%M:%S')}"))
         self.events.put(("log", f"预约页已打开，等待 {release_at.strftime('%H:%M:%S')} 刷新抢场。"))
         while not self.stop_event.is_set():
-            remaining = (release_at - dt.datetime.now()).total_seconds()
+            remaining = (release_at - china_now()).total_seconds()
             if remaining <= 0:
                 break
             self._wait_interruptibly(min(remaining, 0.1))
@@ -188,7 +189,7 @@ class RushBooker(VenueMonitor):
         target_date_selected = False
         reload_count = 0
 
-        while not self.stop_event.is_set() and dt.datetime.now() < deadline:
+        while not self.stop_event.is_set() and china_now() < deadline:
             try:
                 if needs_reload:
                     if reload_count == 0:
@@ -273,7 +274,7 @@ class RushBooker(VenueMonitor):
             )
             if ordered_slot:
                 return ordered_slot
-            if self.stop_event.is_set() or dt.datetime.now() >= deadline:
+            if self.stop_event.is_set() or china_now() >= deadline:
                 return None
             if index + 1 < len(config.time_slots):
                 next_label = priority_labels[index + 1]
@@ -290,7 +291,7 @@ class RushBooker(VenueMonitor):
             self.events.put(("log", "刷新响应较慢，先等待当前页面加载，不立即重复刷新。"))
 
     def _wait_for_refreshed_booking_page(self, page, timeout_error_type, config: RushConfig, deadline: dt.datetime) -> bool:
-        while not self.stop_event.is_set() and dt.datetime.now() < deadline:
+        while not self.stop_event.is_set() and china_now() < deadline:
             try:
                 if page.is_closed():
                     raise RuntimeError("浏览器页面已关闭")
@@ -298,7 +299,7 @@ class RushBooker(VenueMonitor):
                 if self._has_request_too_frequent_notice(page):
                     self.events.put(("log", "学校系统提示“请求过于频繁”，等待 1 秒后再刷新预约页。"))
                     # A settings wake-up must not shorten the server cooldown.
-                    if self.stop_event.wait(1.0) or dt.datetime.now() >= deadline:
+                    if self.stop_event.wait(1.0) or china_now() >= deadline:
                         return False
                     self._reload_booking_page(page, timeout_error_type)
                     continue
@@ -353,7 +354,7 @@ class RushBooker(VenueMonitor):
         time_slot: RushTimeSlot,
         deadline: dt.datetime,
     ) -> bool:
-        while not self.stop_event.is_set() and dt.datetime.now() < deadline:
+        while not self.stop_event.is_set() and china_now() < deadline:
             state = self._target_grid_state(page, time_slot)
             if state["ready"]:
                 return True
@@ -445,7 +446,7 @@ class RushBooker(VenueMonitor):
         )
         court_order = rush_court_attempt_order(config.preferred_court, allowed_courts)
         for court in court_order:
-            if self.stop_event.is_set() or dt.datetime.now() >= deadline:
+            if self.stop_event.is_set() or china_now() >= deadline:
                 return None
 
             slot = Slot(

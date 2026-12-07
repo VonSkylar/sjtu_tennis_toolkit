@@ -11,11 +11,6 @@ def main() -> None:
         description="交我办网球场监控与抢场工具集 — SJTU Tennis Toolkit",
     )
     parser.add_argument(
-        "--rush",
-        action="store_true",
-        help="启动网页版抢场器",
-    )
-    parser.add_argument(
         "--api-probe",
         action="store_true",
         help="只读探测学校接口字段（不提交订单）",
@@ -39,12 +34,9 @@ def main() -> None:
     elif args.api_probe:
         from sjtu_tennis_toolkit.api.probe import run_api_probe
         sys.exit(run_api_probe(venue_key=args.venue))
-    elif args.rush:
-        from sjtu_tennis_toolkit.gui.rush_app import main as rush_main
-        rush_main()
     else:
-        from sjtu_tennis_toolkit.gui.browser_app import main as browser_main
-        browser_main()
+        from sjtu_tennis_toolkit.gui.web_app import main as gui_main
+        gui_main()
 
 
 if __name__ == "__main__":

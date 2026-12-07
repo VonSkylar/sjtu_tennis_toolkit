@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from sjtu_tennis_toolkit.browser.monitor import VenueMonitor
 from sjtu_tennis_toolkit.browser.rusher import RushBooker
+from sjtu_tennis_toolkit.config import china_now
 from sjtu_tennis_toolkit.exceptions import RequestRateLimited
 from sjtu_tennis_toolkit.models import VENUES_BY_KEY
 
@@ -88,10 +89,12 @@ class RushRefreshCooldownTest(unittest.TestCase):
 
     def test_deadline_during_cooldown_prevents_reload(self) -> None:
         page = NoticePage(["请求过于频繁，请稍后再试"], self.trace)
-        now = dt.datetime.now()
+        now = china_now()
         self.deadline = now + dt.timedelta(seconds=0.5)
-        with patch("sjtu_tennis_toolkit.browser.rusher.dt") as clock:
-            clock.datetime.now.side_effect = [now, self.deadline]
+        with patch(
+            "sjtu_tennis_toolkit.browser.rusher.china_now",
+            side_effect=[now, self.deadline],
+        ):
             self.assertFalse(self.wait_for_page(page))
         self.assertEqual(self.trace, [("wait", 1.0)])
 

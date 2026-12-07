@@ -22,6 +22,8 @@ from sjtu_tennis_toolkit.api.payload import (
 )
 from sjtu_tennis_toolkit.browser.rusher import RushBooker
 from sjtu_tennis_toolkit.config import (
+    china_now,
+    china_today,
     is_rush_start_allowed,
     rush_allowed_courts,
     rush_court_attempt_order,
@@ -154,7 +156,7 @@ class ApiRushBooker(RushBooker):
 
     def _wait_for_release_time(self, config: RushConfig) -> None:
         release_at = rush_release_datetime(release_time=config.release_time)
-        if dt.datetime.now() >= release_at:
+        if china_now() >= release_at:
             return
 
         self.events.put(("status", f"等待 {config.release_time.strftime('%H:%M:%S')}"))
@@ -162,7 +164,7 @@ class ApiRushBooker(RushBooker):
 
         pre_check_done = False
         while not self.stop_event.is_set():
-            remaining = (release_at - dt.datetime.now()).total_seconds()
+            remaining = (release_at - china_now()).total_seconds()
             if remaining <= 0:
                 break
             if not pre_check_done and remaining <= _PRE_RELEASE_CHECK_SECONDS:
@@ -209,10 +211,10 @@ class ApiRushBooker(RushBooker):
             )
         )
         while not self.stop_event.is_set():
-            if release_at is not None and dt.datetime.now() >= release_at:
+            if release_at is not None and china_now() >= release_at:
                 return
             self._wait_interruptibly(1.0)
-            if self.stop_event.is_set() or (release_at is not None and dt.datetime.now() >= release_at):
+            if self.stop_event.is_set() or (release_at is not None and china_now() >= release_at):
                 return
             try:
                 user_resp = client.current_user()
@@ -242,13 +244,13 @@ class ApiRushBooker(RushBooker):
 
         self.events.put(("log", f"{config.release_time.strftime('%H:%M:%S')} 到，开始接口直连轮询 {target_date_str}。"))
 
-        while not self.stop_event.is_set() and dt.datetime.now() < deadline:
+        while not self.stop_event.is_set() and china_now() < deadline:
             try:
                 if not date_id:
                     date_resp = client.date_list(
                         url_id,
                         str(self._motion_type["id"]),
-                        dt.date.today(),
+                        china_today(),
                     )
                     date_entries = date_resp.get("data")
                     if isinstance(date_entries, list):
@@ -358,7 +360,7 @@ class ApiRushBooker(RushBooker):
         self._last_round_attempted_order = False
         for time_slot in config.time_slots:
             for court in court_order:
-                if self.stop_event.is_set() or dt.datetime.now() >= deadline:
+                if self.stop_event.is_set() or china_now() >= deadline:
                     return None, False, True
                 field = fields_map.get(court)
                 if not field or not slot_available(field, time_slot.start_hour):
@@ -622,7 +624,7 @@ class ApiRushBooker(RushBooker):
         hour_text: str,
         exc: Exception,
     ) -> None:
-        timestamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        timestamp = china_now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         line = (
             f"[{timestamp}] {config.venue.key} {config.target_date.isoformat()} "
             f"{hour_text} court={court} error={type(exc).__name__} "
@@ -641,7 +643,7 @@ class ApiRushBooker(RushBooker):
         hour_text: str,
         result: OrderResult,
     ) -> None:
-        timestamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        timestamp = china_now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         line = (
             f"[{timestamp}] {config.venue.key} {config.target_date.isoformat()} "
             f"{hour_text} court={court} code={result.code} kind={result.kind} "

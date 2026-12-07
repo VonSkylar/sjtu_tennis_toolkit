@@ -1,0 +1,9 @@
+include extension/sidepanel.html
+include extension/sidepanel.css
+include extension/sidepanel.js
+include extension/rules.js
+include extension/booking-rules.js
+include extension/route.js
+include extension/icons/icon16.png
+include extension/icons/icon48.png
+include extension/icons/icon128.png

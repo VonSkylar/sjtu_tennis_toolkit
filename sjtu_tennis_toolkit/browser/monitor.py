@@ -23,6 +23,7 @@ from sjtu_tennis_toolkit.constants import (
     USER_DATA_DIR,
 )
 from sjtu_tennis_toolkit.config import (
+    china_now,
     config_label,
     court_matches_monitor_scope,
     next_rate_limit_retry_time,
@@ -105,7 +106,7 @@ class VenueMonitor(BookingPageActions):
                             self.events.put(("available", all_slots))
                             self._maybe_auto_order_unique_slot(config, all_slots)
                         elif checked_dates:
-                            checked_at = dt.datetime.now().strftime("%H:%M:%S")
+                            checked_at = china_now().strftime("%H:%M:%S")
                             checked = "；".join(f"{venue.name} {checked_date.isoformat()}" for venue, checked_date in checked_dates)
                             self.events.put(("log", f"{checked_at} {checked} 未发现目标时段空场，{config.check_interval_seconds} 秒后检查下一轮。"))
                             if venue_not_ready or venue_errors:

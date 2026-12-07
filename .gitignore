@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 browser_profile/
 rush_state.json
+monitor_state.json
 rush_log.txt
 rate_limit_until.txt
 .vscode/

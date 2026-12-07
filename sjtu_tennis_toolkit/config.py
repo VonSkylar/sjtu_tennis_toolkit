@@ -25,6 +25,22 @@ from sjtu_tennis_toolkit.models import (
     VENUES_BY_KEY,
 )
 
+CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
+
+
+def china_now() -> dt.datetime:
+    """Current Beijing Time (UTC+8) as a naive datetime matching school schedule times."""
+    return dt.datetime.now(CHINA_TZ).replace(tzinfo=None)
+
+
+def china_today() -> dt.date:
+    return china_now().date()
+
+
+def china_epoch_ms(value: dt.datetime) -> int:
+    aware = value if value.tzinfo is not None else value.replace(tzinfo=CHINA_TZ)
+    return int(aware.timestamp() * 1000)
+
 
 # ---------------------------------------------------------------------------
 # Monitor court scopes
@@ -371,7 +387,7 @@ def rush_config_label(config: RushConfig) -> str:
 
 
 def rush_target_date(now: dt.datetime | None = None) -> dt.date:
-    current = now or dt.datetime.now()
+    current = now or china_now()
     return current.date() + dt.timedelta(days=RUSH_TARGET_DAYS_AHEAD)
 
 
@@ -410,7 +426,7 @@ def rush_release_datetime(
     now: dt.datetime | None = None,
     release_time: dt.time | None = None,
 ) -> dt.datetime:
-    current = now or dt.datetime.now()
+    current = now or china_now()
     return dt.datetime.combine(current.date(), release_time or DEFAULT_RUSH_RELEASE_TIME)
 
 
@@ -425,7 +441,7 @@ def is_rush_start_allowed(
     now: dt.datetime | None = None,
     release_time: dt.time | None = None,
 ) -> bool:
-    current = now or dt.datetime.now()
+    current = now or china_now()
     return current < rush_deadline_datetime(current, release_time)
 
 
@@ -441,7 +457,7 @@ def target_date_labels(target_date: dt.date) -> list[str]:
 
 
 def default_date_range_text(now: dt.datetime | None = None) -> str:
-    current = now or dt.datetime.now()
+    current = now or china_now()
     # Skip today during the last hour of operation.
     visible_days = RUSH_TARGET_DAYS_AHEAD
     if current.hour >= CLOSE_HOUR - 1:
@@ -458,7 +474,7 @@ def default_date_range_text(now: dt.datetime | None = None) -> str:
 # Rate-limit cooldown – browser version
 # ---------------------------------------------------------------------------
 def next_rate_limit_retry_time() -> dt.datetime:
-    tomorrow = dt.date.today() + dt.timedelta(days=1)
+    tomorrow = china_today() + dt.timedelta(days=1)
     return dt.datetime.combine(tomorrow, dt.time.fromisoformat(BOOKING_RULES["rateLimitRetryTime"]))
 
 
@@ -473,7 +489,7 @@ def load_rate_limit_cooldown() -> dt.datetime | None:
         until = dt.datetime.fromisoformat(RATE_LIMIT_COOLDOWN_FILE.read_text(encoding="utf-8").strip())
     except ValueError:
         return None
-    if dt.datetime.now() >= until:
+    if china_now() >= until:
         try:
             RATE_LIMIT_COOLDOWN_FILE.unlink()
         except OSError:

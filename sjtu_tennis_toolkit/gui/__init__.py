@@ -1,1 +1,1 @@
-# Tkinter GUI subpackage.
+"""Desktop GUI host subpackage."""
