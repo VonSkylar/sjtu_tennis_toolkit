@@ -411,7 +411,7 @@ export class Controller {
       const res=await this.call(t,key,"api_grid",{motionTypeId:t.apiState.motionType.id,targetDate:c.targetDate,apiVenueId:t.apiState.venueId,dateId:t.apiState.dateId,times:c.times,courts});
       if(res.apiError) {
         t.apiGridErrors=(t.apiGridErrors||0)+1;
-        if(t.apiGridErrors>=2) {
+        if(t.apiGridErrors>=(API_CONFIG.consecutiveGridErrorLimit||2)) {
           t.apiGridErrors=0;t.apiState.dateId=null;t.phase="api_dates";
           this.log(t,"查询空场连续异常，重新获取目标日期 dateId");
           t.nextAt=this.now()+API_CONFIG.pollIntervalsMs.grid;return;
@@ -476,16 +476,42 @@ export class Controller {
     }
     if(!await this.health(t,res,key)) return;
     if(res.responseKind==="success") {
-      t.apiServerErrors=0;t.autoHalted=true;
-      const orderId=String(res.data||"").trim();
-      this.log(t,`接口已返回订单号 ${orderId||"未知"}，正在核实订单…`);
+      t.apiServerErrors=0;
+      const orderId=typeof res.data==="number"?(Number.isFinite(res.data)?String(res.data).trim():""):(typeof res.data==="string"?res.data.trim():"");
+      if(!orderId) {
+        await this.unknown(t,"接口返回成功但缺少有效订单号，请核对学校订单");
+        return;
+      }
+      t.autoHalted=true;
+      this.log(t,`接口已返回订单号 ${orderId}，正在核实订单…`);
       await this.persist(t);
-      const verify=await this.call(t,key,"api_verify_order",{orderId:res.data,targetDate:c.targetDate}).catch(()=>null);
+      const startHour=Number(String(candidate.hour).slice(0,2));
+      const scheduleTime=`${String(startHour).padStart(2,"0")}:00-${String(startHour+1).padStart(2,"0")}:00`;
+      const verify=await this.call(t,key,"api_verify_order",{orderId,targetDate:c.targetDate,apiVenueId:t.apiState.venueId,scheduleTime,fieldName:slot.court,fieldId:candidate.fieldId}).catch(()=>null);
       await this.api.tabs.update(t.tabs[key],{active:true}).catch(()=>{});
-      const msg=verify?.verified
-        ? `已核实抢场成功（订单号 ${orderId}，状态 ${verify.orderState||"已生成"}）：${slotText(slot)}，请尽快付款`
-        : `接口返回成功、订单号 ${orderId||"未知"}，请到我的订单确认并及时付款`;
-      await this.finish(t,"success",msg);
+      const verifyStatus=verify?.verifyStatus||(verify?.verified?"unpaid":"unverified");
+      const orderState=verify?.orderState||"未知";
+      if(verifyStatus==="confirmed") {
+        await this.finish(t,"success",`已核实抢场成功（已确认，订单号 ${orderId}，状态 ${orderState}）：${slotText(slot)}`);
+        return;
+      }
+      if(verifyStatus==="unpaid") {
+        await this.finish(t,"success",`已核实抢场成功（待付款，订单号 ${orderId}，状态 ${orderState}）：${slotText(slot)}，请尽快完成付款`);
+        return;
+      }
+      if(verifyStatus==="cancelled") {
+        await this.finish(t,"failed",`预约未成功，订单已取消或支付超时（订单号 ${orderId}，状态 ${orderState}），请到我的订单核对`);
+        return;
+      }
+      if(verifyStatus==="mismatch") {
+        await this.unknown(t,`订单号 ${orderId} 与目标场次不符（${verify?.reason||"信息不一致"}），请核对学校订单`);
+        return;
+      }
+      if(verifyStatus==="unknown_state") {
+        await this.unknown(t,`订单号 ${orderId} 状态异常（${verify?.reason||`状态 ${orderState}`}），请核对学校订单`);
+        return;
+      }
+      await this.unknown(t,`接口返回成功、订单号 ${orderId}，但订单复核未完成，请核对学校订单`);
       return;
     }
     if(res.responseKind==="captcha") {

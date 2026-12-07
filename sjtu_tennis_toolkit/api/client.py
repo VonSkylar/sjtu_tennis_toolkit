@@ -150,6 +150,8 @@ class SportsApiClient:
         try:
             payload = json.loads(text)
         except ValueError as exc:
+            if status >= 500 or status == 0:
+                raise RuntimeError(f"接口返回非 JSON 响应（HTTP {status}），服务端异常。") from exc
             raise SessionExpired(f"接口返回非 JSON 响应（HTTP {status}），可能登录态已失效。") from exc
 
         if not isinstance(payload, dict):
@@ -162,12 +164,18 @@ class SportsApiClient:
             raise RequestTooFrequent(f"学校系统提示：{msg}")
         return payload
 
-    def _get_json(self, path: str, *, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _get_json(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
         response = self._request.get(
             f"{self.base_url}{path}",
             params=params,
             headers=self._base_headers(),
-            timeout=self.timeout_ms,
+            timeout=self.timeout_ms if timeout_ms is None else timeout_ms,
         )
         return self._parse_json_response(response)
 
@@ -288,8 +296,10 @@ class SportsApiClient:
             raw=raw,
         )
 
-    def order_detail(self, order_id: str) -> dict[str, Any]:
+    def order_detail(self, order_id: str, *, timeout_ms: int | None = None) -> dict[str, Any]:
+        verify_timeout = int(_API_RULES["orderVerify"]["requestTimeoutMs"])
         return self._get_json(
             _ENDPOINTS["orderDetail"],
             params={"orderId": order_id},
+            timeout_ms=verify_timeout if timeout_ms is None else timeout_ms,
         )

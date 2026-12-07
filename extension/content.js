@@ -21,8 +21,10 @@
   };
   const noticeText=()=>P.notice(args({}));
   const notices=()=>norm(noticeText());
-  const failure=()=>{const t=notices();return /已被预定|请重新选择时段|预约失败|下单失败|提交失败|无法预约|已被预约|库存不足|请(?:先)?选择场地/.test(t)?t:"";};
-  const success=()=>{const t=notices();return /预约成功|预订成功|下单成功|提交成功|订单提交成功/.test(t)?t:"";};
+  const noticePatterns=()=>globalThis.SJTU_BOOKING_RULES.noticePatterns;
+  const matchNotice=(text,patterns)=>patterns.some(pattern=>text.includes(pattern))?text:"";
+  const failure=()=>matchNotice(notices(),noticePatterns().failure);
+  const success=()=>matchNotice(notices(),noticePatterns().success);
   const labels=date=>{const [y,m,d]=date.split("-");return [date,`${m}月${d}日`,`${Number(m)}月${Number(d)}日`];};
   function health() {
     const text=norm(document.body?.innerText);
@@ -172,7 +174,7 @@
       }while(Date.now()<end);
       return {kind:"unknown",message:"提交后没有看到明确成功或失败提示，请核对学校订单"};
     }
-    if(m.action==="api_verify_order") return await API.verifyAndOpenOrder(m.orderId,m.targetDate);
+    if(m.action==="api_verify_order") return await API.verifyAndOpenOrder(m.orderId,{venueId:m.apiVenueId,targetDate:m.targetDate,scheduleTime:m.scheduleTime,fieldName:m.fieldName,fieldId:m.fieldId},{wait:sleep});
     if(h.kind!=="ready") return (m.action==="submit"||m.action==="api_submit")?{...h,clicked:false}:h;
     // Home recommendations contain both venue names. Only the appointment
     // route and its exact venue ID authorize scanning or booking actions.
@@ -184,7 +186,7 @@
       const res=await API.queryCandidates(m.motionTypeId,m.targetDate,m.apiVenueId,m.dateId,m.times,m.courts);
       if(res.kind!=="ready") return res;
       lastApiFields=new Map(res.fields.map(field=>[String(field.fieldId),field]));
-      return {kind:"ready",candidates:res.candidates};
+      return {kind:"ready",fieldCount:res.fieldCount,candidates:res.candidates};
     }
     if(m.action==="api_submit") {
       if(binding.submitted) return {kind:"unknown",clicked:false,message:"当前页面已执行过提交，不重复操作"};

@@ -17,6 +17,12 @@ _RESPONSE_CODES = _API_RULES["responseCodes"]
 _SUCCESS_CODES = tuple(_RESPONSE_CODES["success"]) + tuple(str(c) for c in _RESPONSE_CODES["success"])
 _CAPTCHA_CODES = tuple(_RESPONSE_CODES["captcha"]) + tuple(str(c) for c in _RESPONSE_CODES["captcha"])
 _PROFILE_CODES = tuple(_RESPONSE_CODES["profile"]) + tuple(str(c) for c in _RESPONSE_CODES["profile"])
+_SERVER_ERROR_CODES = tuple(_RESPONSE_CODES["serverError"]) + tuple(str(c) for c in _RESPONSE_CODES["serverError"])
+_SERVER_ERROR_KEYWORDS = tuple(_API_RULES["serverErrorKeywords"])
+_ORDER_VERIFY = _API_RULES["orderVerify"]
+_CONFIRMED_ORDER_STATES = frozenset(str(s) for s in _ORDER_VERIFY["confirmedStates"])
+_UNPAID_ORDER_STATES = frozenset(str(s) for s in _ORDER_VERIFY["unpaidStates"])
+_CANCELLED_ORDER_STATES = frozenset(str(s) for s in _ORDER_VERIFY["cancelledStates"])
 _RATE_KEYWORDS = tuple(
     _API_RULES["rateLimitKeywords"]["frequent"] + _API_RULES["rateLimitKeywords"]["daily"]
 )
@@ -138,3 +144,128 @@ def classify_confirm_response(payload: dict[str, Any]) -> str:
     if any(keyword in msg for keyword in _RATE_KEYWORDS):
         return "rate"
     return "taken_or_other"
+
+
+def is_server_error(payload: Any) -> bool:
+    """Return True if a ``ConfirmOrder`` response represents a server error."""
+    if not isinstance(payload, dict):
+        return False
+    code = payload.get("code")
+    if code in _SERVER_ERROR_CODES:
+        return True
+    msg = str(payload.get("msg") or "")
+    return any(keyword in msg for keyword in _SERVER_ERROR_KEYWORDS)
+
+
+def normalize_order_id(raw_order_id: Any) -> str:
+    """Return a trimmed order ID string, or ``""`` when invalid/missing."""
+    if isinstance(raw_order_id, bool) or not isinstance(raw_order_id, (str, int)):
+        return ""
+    return str(raw_order_id).strip()
+
+
+def evaluate_order_detail(
+    detail_resp: Any,
+    *,
+    venue_id: str = "",
+    target_date: dt.date | str = "",
+    schedule_time: str = "",
+    field_name: str = "",
+    field_id: str | None = None,
+) -> dict[str, Any]:
+    """Validate ``personalOrderDetail`` payload against the target slot and state."""
+    if not isinstance(detail_resp, dict):
+        return {
+            "status": "unverified",
+            "verified": False,
+            "orderState": "",
+            "reason": "订单详情返回格式异常",
+        }
+    if "code" in detail_resp and detail_resp.get("code") is not None and detail_resp.get("code") not in (0, "0"):
+        return {
+            "status": "unverified",
+            "verified": False,
+            "orderState": "",
+            "reason": "订单详情返回格式异常",
+        }
+    detail = detail_resp.get("data")
+    if not isinstance(detail, dict):
+        return {
+            "status": "unverified",
+            "verified": False,
+            "orderState": "",
+            "reason": "订单详情返回格式异常",
+        }
+
+    raw_state = detail.get("orderstateid")
+    order_state = "" if raw_state is None else str(raw_state).strip()
+
+    expected_venue_id = str(venue_id or "").strip()
+    actual_venue_id = str(detail.get("venueid") if detail.get("venueid") is not None else "").strip()
+    if expected_venue_id and actual_venue_id != expected_venue_id:
+        return {
+            "status": "mismatch",
+            "verified": False,
+            "orderState": order_state,
+            "reason": "场馆不一致",
+        }
+
+    target_date_str = target_date.isoformat() if isinstance(target_date, dt.date) else str(target_date or "").strip()
+    expected_time = "".join(str(schedule_time or "").split())
+    expected_field_name = str(field_name or "").strip()
+    expected_field_id = str(field_id).strip() if field_id is not None else ""
+
+    spaces = detail.get("space")
+    if not isinstance(spaces, list) or not spaces:
+        return {
+            "status": "mismatch",
+            "verified": False,
+            "orderState": order_state,
+            "reason": "日期、时段或场地不一致",
+        }
+
+    matched = False
+    for space in spaces:
+        if not isinstance(space, dict):
+            continue
+        space_date = str(space.get("scheduleDate") or "")[:10]
+        if target_date_str and space_date != target_date_str:
+            continue
+        space_time = "".join(str(space.get("scheduleTime") or "").split())
+        if expected_time and space_time != expected_time:
+            continue
+        space_name = str(space.get("subSitename") or "").strip()
+        if expected_field_name and space_name != expected_field_name:
+            continue
+        raw_sub_site_id = space.get("subSiteId")
+        space_field_id = "" if raw_sub_site_id is None else str(raw_sub_site_id).strip()
+        if expected_field_id and space_field_id and space_field_id != expected_field_id:
+            continue
+        matched = True
+        break
+
+    if not matched:
+        return {
+            "status": "mismatch",
+            "verified": False,
+            "orderState": order_state,
+            "reason": "日期、时段或场地不一致",
+        }
+
+    if order_state in _CONFIRMED_ORDER_STATES:
+        return {"status": "confirmed", "verified": True, "orderState": order_state, "reason": ""}
+    if order_state in _UNPAID_ORDER_STATES:
+        return {"status": "unpaid", "verified": True, "orderState": order_state, "reason": ""}
+    if order_state in _CANCELLED_ORDER_STATES:
+        return {
+            "status": "cancelled",
+            "verified": False,
+            "orderState": order_state,
+            "reason": "订单已取消或支付超时",
+        }
+    return {
+        "status": "unknown_state",
+        "verified": False,
+        "orderState": order_state,
+        "reason": f"未知订单状态码：{order_state or '空'}",
+    }

@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {spawnSync} from "node:child_process";
 import {readFileSync,existsSync} from "node:fs";
+import {fileURLToPath} from "node:url";
 import vm from "node:vm";
 import "../booking-rules.js";
 const read=path=>readFileSync(new URL("../"+path,import.meta.url),"utf8");
@@ -16,6 +18,14 @@ test("插件的规则文件与 Python 读取的源文件一致",()=>{
   assert.deepEqual(globalThis.SJTU_BOOKING_RULES,JSON.parse(source));
   const manifest=JSON.parse(read("manifest.json"));
   assert.deepEqual(manifest.host_permissions,[globalThis.SJTU_BOOKING_RULES.schoolOrigin+"/*"]);
+});
+test("插件的页面探针与 Python sync_probes 生成结果一致",()=>{
+  const out=spawnSync("python",["-X","utf8","-c","from extension.tools.sync_probes import generate; print(generate(), end='')"],{
+    cwd:fileURLToPath(new URL("../../",import.meta.url)),
+    encoding:"utf8",
+  });
+  assert.equal(out.status,0,out.stderr);
+  assert.equal(read("probes.js").replace(/\r\n/g,"\n"),out.stdout.replace(/\r\n/g,"\n"));
 });
 test("页面探针和接口客户端是静态可执行函数，无 eval 或远程加载",()=>{
   const sandbox={};

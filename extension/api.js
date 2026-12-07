@@ -337,6 +337,9 @@
       try {
         payload = JSON.parse(text);
       } catch {
+        if (resp.status >= 500 || resp.status === 0) {
+          return { kind: "loading", message: `接口返回非 JSON 响应（HTTP ${resp.status}），服务端异常` };
+        }
         return { kind: "login", message: "请在学校页面完成登录" };
       }
       if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
@@ -473,35 +476,147 @@
     };
   }
 
-  async function verifyAndOpenOrder(orderId, targetDateStr) {
-    const id = String(orderId || "").trim();
-    const { endpoints } = apiRules();
-    let verified = false;
-    let orderState = "";
+  function normalizeOrderId(rawOrderId) {
+    if (typeof rawOrderId === "number") {
+      return Number.isFinite(rawOrderId) ? String(rawOrderId).trim() : "";
+    }
+    if (typeof rawOrderId === "string") {
+      return rawOrderId.trim();
+    }
+    return "";
+  }
+
+  function evaluateOrderDetail(detailResp, expected = {}) {
+    if (!detailResp || typeof detailResp !== "object" || Array.isArray(detailResp)) {
+      return { status: "unverified", verified: false, orderState: "", reason: "订单详情返回格式异常" };
+    }
+    if (Object.hasOwn(detailResp, "code") && detailResp.code !== null && detailResp.code !== undefined && detailResp.code !== 0 && detailResp.code !== "0") {
+      return { status: "unverified", verified: false, orderState: "", reason: "订单详情返回格式异常" };
+    }
+    const detail = detailResp.data;
+    if (!detail || typeof detail !== "object" || Array.isArray(detail)) {
+      return { status: "unverified", verified: false, orderState: "", reason: "订单详情返回格式异常" };
+    }
+
+    const rawState = detail.orderstateid;
+    const orderState = rawState === null || rawState === undefined ? "" : String(rawState).trim();
+
+    const expectedVenueId = String(expected.venueId || "").trim();
+    const actualVenueId = detail.venueid === null || detail.venueid === undefined ? "" : String(detail.venueid).trim();
+    if (expectedVenueId && actualVenueId !== expectedVenueId) {
+      return { status: "mismatch", verified: false, orderState, reason: "场馆不一致" };
+    }
+
+    const targetDateStr = String(expected.targetDate || "").trim();
+    const expectedTime = String(expected.scheduleTime || "").replace(/\s+/g, "");
+    const expectedFieldName = String(expected.fieldName || "").trim();
+    const expectedFieldId = expected.fieldId === null || expected.fieldId === undefined ? "" : String(expected.fieldId).trim();
+
+    const spaces = detail.space;
+    if (!Array.isArray(spaces) || !spaces.length) {
+      return { status: "mismatch", verified: false, orderState, reason: "日期、时段或场地不一致" };
+    }
+
+    const matched = spaces.some(space => {
+      if (!space || typeof space !== "object" || Array.isArray(space)) return false;
+      const spaceDate = String(space.scheduleDate || "").slice(0, 10);
+      if (targetDateStr && spaceDate !== targetDateStr) return false;
+      const spaceTime = String(space.scheduleTime || "").replace(/\s+/g, "");
+      if (expectedTime && spaceTime !== expectedTime) return false;
+      const spaceName = String(space.subSitename || "").trim();
+      if (expectedFieldName && spaceName !== expectedFieldName) return false;
+      const rawSubSiteId = space.subSiteId;
+      const spaceFieldId = rawSubSiteId === null || rawSubSiteId === undefined ? "" : String(rawSubSiteId).trim();
+      if (expectedFieldId && spaceFieldId && spaceFieldId !== expectedFieldId) return false;
+      return true;
+    });
+
+    if (!matched) {
+      return { status: "mismatch", verified: false, orderState, reason: "日期、时段或场地不一致" };
+    }
+
+    const verifyCfg = apiRules().orderVerify || {};
+    const confirmedStates = (verifyCfg.confirmedStates || ["1", "16"]).map(String);
+    const unpaidStates = (verifyCfg.unpaidStates || ["0", "9"]).map(String);
+    const cancelledStates = (verifyCfg.cancelledStates || ["2", "8", "23"]).map(String);
+
+    if (confirmedStates.includes(orderState)) {
+      return { status: "confirmed", verified: true, orderState, reason: "" };
+    }
+    if (unpaidStates.includes(orderState)) {
+      return { status: "unpaid", verified: true, orderState, reason: "" };
+    }
+    if (cancelledStates.includes(orderState)) {
+      return { status: "cancelled", verified: false, orderState, reason: "订单已取消或支付超时" };
+    }
+    return {
+      status: "unknown_state",
+      verified: false,
+      orderState,
+      reason: `未知订单状态码：${orderState || "空"}`,
+    };
+  }
+
+  async function verifyAndOpenOrder(orderId, expected, { wait = null } = {}) {
+    const id = normalizeOrderId(orderId);
+    const { endpoints, orderVerify } = apiRules();
+    const expectedObj = typeof expected === "string" ? { targetDate: expected } : (expected || {});
+    const maxAttempts = Number(orderVerify?.maxAttempts || 3);
+    const retryDelayMs = Number(orderVerify?.retryDelayMs || 1000);
+    const requestTimeoutMs = Number(orderVerify?.requestTimeoutMs || 6000);
+    const waitFn = typeof wait === "function" ? wait : (ms => new Promise(resolve => setTimeout(resolve, ms)));
+
+    let evaluation = { status: "unverified", verified: false, orderState: "", reason: "未获取到订单详情" };
     if (id) {
-      try {
-        const res = await fetchJson(`${endpoints.orderDetail}?orderId=${encodeURIComponent(id)}`);
-        if (res.kind === "ready") {
-          const detail = res.payload.data;
-          if (detail && typeof detail === "object") {
-            orderState = String(detail.orderstateid || "");
-            const firstSpace = Array.isArray(detail.space) ? detail.space[0] : null;
-            if (firstSpace && String(firstSpace.scheduleDate || "").includes(targetDateStr)) {
-              verified = true;
-            }
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const res = await fetchJson(`${endpoints.orderDetail}?orderId=${encodeURIComponent(id)}`, {
+            timeoutMs: requestTimeoutMs,
+          });
+          if (res.kind === "ready") {
+            evaluation = evaluateOrderDetail(res.payload, expectedObj);
+          } else {
+            evaluation = {
+              status: "unverified",
+              verified: false,
+              orderState: "",
+              reason: res.message || "订单详情查询失败",
+            };
+          }
+        } catch (err) {
+          evaluation = {
+            status: "unverified",
+            verified: false,
+            orderState: "",
+            reason: String(err?.message || err),
+          };
+        }
+        if (evaluation.status !== "unverified") break;
+        if (attempt < maxAttempts) {
+          try {
+            await waitFn(retryDelayMs);
+          } catch {
+            break;
           }
         }
-      } catch {
-        verified = false;
       }
       try {
         globalThis.sessionStorage.setItem("newOrderDetailsId", id);
       } catch {}
+    } else {
+      evaluation = { status: "unverified", verified: false, orderState: "", reason: "缺少有效订单号" };
     }
     try {
       globalThis.location.href = `${rules().schoolOrigin}${endpoints.orderDetailRoute}`;
     } catch {}
-    return { kind: "ready", orderId: id, verified, orderState };
+    return {
+      kind: "ready",
+      orderId: id,
+      verified: evaluation.verified,
+      verifyStatus: evaluation.status,
+      orderState: evaluation.orderState,
+      reason: evaluation.reason,
+    };
   }
 
   globalThis.SJTU_API = Object.freeze({
@@ -524,6 +639,8 @@
     isFrequentMessage,
     extractCourtNumber,
     getOrCreateDeviceId,
+    normalizeOrderId,
+    evaluateOrderDetail,
     warmup,
     checkUser,
     findDateId,

@@ -44,7 +44,7 @@ def sync_all():
 
 
 def package(*, store=False):
-    sync_booking_rules()
+    sync_all()
     version = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))["version"]
     out = ROOT / "dist"
     out.mkdir(exist_ok=True)

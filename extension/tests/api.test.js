@@ -91,24 +91,127 @@ test("buildSpaces、buildOrderPayload 与 classifyConfirmResponse 与 Python 版
     { code: 500, msg: "服务器错误，请联系管理员" },
   ];
   const jsClassified = samples.map(s => API.classifyConfirmResponse(s));
+  const jsServerErrors = samples.map(s => API.isServerError(s));
+  const orderIdSamples = [" ord-1 ", 12345, "", "  ", null, true, false, [], {}];
+  const jsOrderIds = orderIdSamples.map(v => API.normalizeOrderId(v));
+  const expectedOrder = {
+    venueId: "venue-east",
+    targetDate: "2026-12-10",
+    scheduleTime: "20:00-21:00",
+    fieldName: "场地4",
+    fieldId: "field-4",
+  };
+  const validDetail = {
+    venueid: "venue-east",
+    orderstateid: "1",
+    space: [{ scheduleDate: "2026-12-10 00:00:00", scheduleTime: "20:00-21:00", subSitename: "场地4", subSiteId: "field-4" }],
+  };
+  const detailSamples = [
+    { code: 0, data: validDetail },
+    { code: 0, data: { ...validDetail, space: [{ ...validDetail.space[0], scheduleTime: "20:00 - 21:00" }] } },
+    { code: 0, data: { ...validDetail, orderstateid: "0" } },
+    { code: 0, data: { ...validDetail, orderstateid: "2" } },
+    { code: 0, data: { ...validDetail, orderstateid: "23" } },
+    { code: 0, data: { ...validDetail, orderstateid: "99" } },
+    { code: 0, data: { ...validDetail, venueid: "other-venue" } },
+    { code: 0, data: { ...validDetail, space: [{ ...validDetail.space[0], scheduleTime: "19:00-20:00" }] } },
+    { code: 0, data: { ...validDetail, space: [{ ...validDetail.space[0], subSiteId: "field-9" }] } },
+    { code: 500, data: validDetail },
+    null,
+  ];
+  const jsEvaluated = detailSamples.map(d => API.evaluateOrderDetail(d, expectedOrder));
 
   const script = [
     "import datetime as dt, json, sys",
-    "from sjtu_tennis_toolkit.api.payload import build_spaces, build_order_payload, classify_confirm_response, js_json",
+    "from sjtu_tennis_toolkit.api.payload import build_spaces, build_order_payload, classify_confirm_response, evaluate_order_detail, is_server_error, js_json, normalize_order_id",
     "inp = json.loads(sys.stdin.read())",
     "spaces = build_spaces(inp['field'], 7)",
     "payload = build_order_payload('0c6edc93-87ac-41b0-9895-6b66fda93fe5', inp['motion'], dt.date.fromisoformat(inp['dateStr']), spaces)",
     "classified = [classify_confirm_response(s) for s in inp['samples']]",
-    "print(json.dumps({'payload': js_json(payload), 'classified': classified}, ensure_ascii=False))",
+    "server_errors = [is_server_error(s) for s in inp['samples']]",
+    "order_ids = [normalize_order_id(v) for v in inp['orderIdSamples']]",
+    "eo = inp['expectedOrder']",
+    "evaluated = [evaluate_order_detail(d, venue_id=eo['venueId'], target_date=eo['targetDate'], schedule_time=eo['scheduleTime'], field_name=eo['fieldName'], field_id=eo['fieldId']) for d in inp['detailSamples']]",
+    "print(json.dumps({'payload': js_json(payload), 'classified': classified, 'serverErrors': server_errors, 'orderIds': order_ids, 'evaluated': evaluated}, ensure_ascii=False))",
   ].join("\n");
 
   const out = spawnSync("python", ["-X", "utf8", "-c", script], {
     cwd: fileURLToPath(new URL("../../", import.meta.url)),
-    input: JSON.stringify({ field, motion, dateStr, samples }),
+    input: JSON.stringify({ field, motion, dateStr, samples, orderIdSamples, expectedOrder, detailSamples }),
     encoding: "utf8",
   });
   assert.equal(out.status, 0, out.stderr);
   const expected = JSON.parse(out.stdout);
   assert.equal(jsPayload, expected.payload);
   assert.deepEqual(jsClassified, expected.classified);
+  assert.deepEqual(jsServerErrors, expected.serverErrors);
+  assert.deepEqual(jsOrderIds, expected.orderIds);
+  assert.deepEqual(jsEvaluated, expected.evaluated);
+});
+
+test("confirmOrder 遇 HTTP 502 非 JSON 不误判为登录失效", async () => {
+  const origFetch = globalThis.fetch;
+  const origStorage = globalThis.localStorage;
+  globalThis.localStorage = { getItem: () => "d-test", setItem: () => {} };
+  globalThis.fetch = async () => ({
+    status: 502,
+    url: "https://sports.sjtu.edu.cn/venue/personal/ConfirmOrder",
+    headers: new Map(),
+    text: async () => "<html>502 Bad Gateway</html>",
+  });
+  try {
+    const res = await API.confirmOrder({ venTypeId: "vt-1", spaces: [] });
+    assert.equal(res.kind, "loading");
+    assert.match(res.message, /HTTP 502/);
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.localStorage = origStorage;
+  }
+});
+
+test("verifyAndOpenOrder 瞬时失败最多重试 3 次后可核实成功", async () => {
+  const origFetch = globalThis.fetch;
+  const origStorage = globalThis.localStorage;
+  let calls = 0;
+  const waits = [];
+  globalThis.localStorage = { getItem: () => "d-test", setItem: () => {} };
+  globalThis.fetch = async () => {
+    calls++;
+    if (calls < 3) {
+      return {
+        status: 500,
+        url: "https://sports.sjtu.edu.cn/venue/personal/personalOrderDetail",
+        headers: new Map(),
+        text: async () => JSON.stringify({ code: 500, data: null }),
+      };
+    }
+    return {
+      status: 200,
+      url: "https://sports.sjtu.edu.cn/venue/personal/personalOrderDetail",
+      headers: new Map(),
+      text: async () => JSON.stringify({
+        code: 0,
+        data: {
+          venueid: "venue-east",
+          orderstateid: "1",
+          space: [{ scheduleDate: "2026-12-10", scheduleTime: "20:00-21:00", subSitename: "场地4", subSiteId: "field-4" }],
+        },
+      }),
+    };
+  };
+  try {
+    const res = await API.verifyAndOpenOrder(
+      "ord-1",
+      { venueId: "venue-east", targetDate: "2026-12-10", scheduleTime: "20:00-21:00", fieldName: "场地4", fieldId: "field-4" },
+      { wait: async ms => { waits.push(ms); } },
+    );
+    assert.equal(calls, 3);
+    assert.deepEqual(waits, [1000, 1000]);
+    assert.equal(res.verified, true);
+    assert.equal(res.verifyStatus, "confirmed");
+    assert.equal(res.orderState, "1");
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.localStorage = origStorage;
+  }
 });

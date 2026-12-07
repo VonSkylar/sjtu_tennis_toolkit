@@ -15,7 +15,12 @@ from __future__ import annotations
 import time
 
 from sjtu_tennis_toolkit.browser.js_snippets import grid_arguments, grid_probe
+from sjtu_tennis_toolkit.constants import BOOKING_RULES
 from sjtu_tennis_toolkit.models import Slot
+
+_NOTICE_PATTERNS = BOOKING_RULES["noticePatterns"]
+_SUCCESS_NOTICE_PATTERNS = tuple(_NOTICE_PATTERNS["success"])
+_FAILURE_NOTICE_PATTERNS = tuple(_NOTICE_PATTERNS["failure"])
 
 
 def point_inside_viewport(x: float, y: float, width: float, height: float, margin: float = 4.0) -> bool:
@@ -413,14 +418,7 @@ class BookingPageActions:
         compact = self._notice_text(page)
         if not compact:
             return ""
-        success_patterns = (
-            "预约成功",
-            "预订成功",
-            "下单成功",
-            "提交成功",
-            "订单提交成功",
-        )
-        for pattern in success_patterns:
+        for pattern in _SUCCESS_NOTICE_PATTERNS:
             if pattern in compact:
                 return compact
         return ""
@@ -429,19 +427,7 @@ class BookingPageActions:
         compact = self._notice_text(page)
         if not compact:
             return ""
-        failure_patterns = (
-            "已被预定",
-            "请重新选择时段",
-            "预约失败",
-            "下单失败",
-            "提交失败",
-            "无法预约",
-            "已被预约",
-            "库存不足",
-            "请选择场地",
-            "请先选择场地",
-        )
-        for pattern in failure_patterns:
+        for pattern in _FAILURE_NOTICE_PATTERNS:
             if pattern in compact:
                 return compact
         return ""

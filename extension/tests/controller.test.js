@@ -337,3 +337,50 @@ test("抢场日志持久化到 lastRush，重启清空会话后仍可在 snapsho
   assert.ok(snap.lastRush.logs.some(x=>x.text.includes("接口已返回订单号")));
   assert.ok(snap.lastRush.logs.some(x=>x.text.includes("已核实抢场成功")));
 });
+test("接口直连 api_submit 超时或中断立即以 unknown 停止且不重试",async()=>{
+  for(const timedOut of [true,false]) {
+    const e=environment();
+    const origSend=e.api.tabs.sendMessage;
+    e.api.tabs.sendMessage=async(id,m)=>{
+      if(m.type==="AGENT_COMMAND"&&m.action==="api_submit") {
+        e.apiSubmits++;
+        return {ok:true,documentId:"doc"+id,kind:"loading",timedOut,message:timedOut?"接口提交超时":"连接中断"};
+      }
+      return origSend(id,m);
+    };
+    await e.controller.start("rush",e.apiRush);
+    await e.until(()=>!e.controller.task.active);
+    assert.equal(e.apiSubmits,1);
+    assert.equal(e.controller.task.status,"unknown");
+    assert.equal(e.controller.task.autoHalted,true);
+  }
+});
+test("接口直连复核结果分类：已取消失败、信息不符或无效订单号报 unknown",async()=>{
+  const eCancel=environment();
+  eCancel.apiVerifyStatus="cancelled";
+  eCancel.apiOrderState="2";
+  await eCancel.controller.start("rush",eCancel.apiRush);
+  await eCancel.until(()=>!eCancel.controller.task.active);
+  assert.equal(eCancel.apiSubmits,1);
+  assert.equal(eCancel.controller.task.status,"failed");
+  assert.ok(eCancel.controller.task.logs.some(x=>x.text.includes("已取消")));
+
+  for(const verifyStatus of ["mismatch","unknown_state","unverified"]) {
+    const e=environment();
+    e.apiVerifyStatus=verifyStatus;
+    e.apiOrderState=verifyStatus==="unknown_state"?"99":"1";
+    e.apiVerifyReason="核验异常";
+    await e.controller.start("rush",e.apiRush);
+    await e.until(()=>!e.controller.task.active);
+    assert.equal(e.apiSubmits,1);
+    assert.equal(e.controller.task.status,"unknown");
+  }
+
+  const eBadId=environment();
+  eBadId.apiOutcomes=[{code:0,msg:"ok",data:true,responseKind:"success",serverError:false,dailyLimit:false}];
+  await eBadId.controller.start("rush",eBadId.apiRush);
+  await eBadId.until(()=>!eBadId.controller.task.active);
+  assert.equal(eBadId.apiSubmits,1);
+  assert.equal(eBadId.controller.task.status,"unknown");
+  assert.ok(eBadId.controller.task.logs.some(x=>x.text.includes("缺少有效订单号")));
+});

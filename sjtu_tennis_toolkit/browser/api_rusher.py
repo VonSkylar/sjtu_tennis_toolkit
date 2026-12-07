@@ -14,6 +14,9 @@ from sjtu_tennis_toolkit.api.client import OrderResult, SportsApiClient
 from sjtu_tennis_toolkit.api.payload import (
     build_order_payload,
     build_spaces,
+    evaluate_order_detail,
+    is_server_error,
+    normalize_order_id,
     pick_motion_type,
     slot_available,
 )
@@ -48,12 +51,12 @@ _PRE_RELEASE_CHECK_SECONDS = float(_POLL_MS["preReleaseCheckSeconds"])
 _DATE_POLL_INTERVAL_SECONDS = float(_POLL_MS["date"]) / 1000.0
 _GRID_POLL_INTERVAL_SECONDS = float(_POLL_MS["grid"]) / 1000.0
 _FREQUENT_WAIT_SECONDS = float(_POLL_MS["frequentWait"]) / 1000.0
-_SERVER_ERROR_CODES = tuple(_API_RULES["responseCodes"]["serverError"]) + tuple(
-    str(c) for c in _API_RULES["responseCodes"]["serverError"]
-)
-_SERVER_ERROR_KEYWORDS = tuple(_API_RULES["serverErrorKeywords"])
 _DAILY_KEYWORDS = tuple(_API_RULES["rateLimitKeywords"]["daily"])
 _CONSECUTIVE_SERVER_ERROR_LIMIT = int(_API_RULES["consecutiveServerErrorLimit"])
+_CONSECUTIVE_GRID_ERROR_LIMIT = int(_API_RULES["consecutiveGridErrorLimit"])
+_ORDER_VERIFY = _API_RULES["orderVerify"]
+_VERIFY_MAX_ATTEMPTS = int(_ORDER_VERIFY["maxAttempts"])
+_VERIFY_RETRY_DELAY_SECONDS = float(_ORDER_VERIFY["retryDelayMs"]) / 1000.0
 _ORDER_DETAIL_ROUTE = str(_API_RULES["endpoints"]["orderDetailRoute"])
 
 
@@ -96,6 +99,8 @@ class ApiRushBooker(RushBooker):
         self._log_path = log_path or RUSH_LOG_FILE
         self._consecutive_server_errors = 0
         self._fallback_reason: str | None = None
+        self._last_round_attempted_order = False
+        self._last_api_empty_log_at = 0.0
 
     def _read_or_create_device_id(self, page) -> str:
         return str(page.evaluate(_DEVICE_ID_JS))
@@ -266,7 +271,7 @@ class ApiRushBooker(RushBooker):
                 if situation_resp.get("code") not in (0, "0"):
                     grid_error_count += 1
                     self._log_attempt_wait(f"查询场地失败：{situation_resp.get('msg') or situation_resp}")
-                    if grid_error_count >= 2:
+                    if grid_error_count >= _CONSECUTIVE_GRID_ERROR_LIMIT:
                         self.events.put(("log", "查询空场连续异常，重新获取目标日期 dateId。"))
                         date_id = None
                         grid_error_count = 0
@@ -310,6 +315,9 @@ class ApiRushBooker(RushBooker):
                         pass
                     return super()._rush_until_deadline(page, timeout_error_type, config)
 
+                if not self._last_round_attempted_order:
+                    self._log_empty_grid_wait(f"已查空场（{len(raw_fields)} 片场地），目标时段暂无空位，继续轮询。")
+
                 self._wait_interruptibly(_GRID_POLL_INTERVAL_SECONDS)
             except RequestRateLimited:
                 raise
@@ -347,6 +355,7 @@ class ApiRushBooker(RushBooker):
 
         Returns ``(ordered_slot, should_fallback_to_click, should_abort)``.
         """
+        self._last_round_attempted_order = False
         for time_slot in config.time_slots:
             for court in court_order:
                 if self.stop_event.is_set() or dt.datetime.now() >= deadline:
@@ -366,7 +375,29 @@ class ApiRushBooker(RushBooker):
                 self.events.put(
                     ("log", f"接口提交下单：{config.venue.name} {config.target_date.isoformat()} {hour_text} 场地{court}")
                 )
-                result = client.confirm_order(payload)
+                self._last_round_attempted_order = True
+                try:
+                    result = client.confirm_order(payload)
+                except (RequestRateLimited, SessionExpired):
+                    raise
+                except Exception as exc:
+                    self._append_rush_error_log(config, court, hour_text, exc)
+                    if self._is_page_closed_error(exc):
+                        self.events.put(
+                            ("log", "提交期间浏览器页面已关闭，结果不明确；已停止自动操作以避免重复下单，请到我的订单核对。")
+                        )
+                        self._stop_automatically(keep_browser_open=False)
+                    elif self._is_timeout_error(exc):
+                        self.events.put(
+                            ("log", "接口提交超时，结果不明确；已停止自动操作以避免重复下单，请到我的订单核对。")
+                        )
+                        self._stop_automatically()
+                    else:
+                        self.events.put(
+                            ("log", f"接口提交异常（{exc}），结果不明确；已停止自动操作以避免重复下单，请到我的订单核对。")
+                        )
+                        self._stop_automatically()
+                    return None, False, True
                 self._append_rush_log(config, court, hour_text, result)
 
                 if result.kind == "success":
@@ -378,8 +409,18 @@ class ApiRushBooker(RushBooker):
                         court=f"场地{court}",
                         hour=hour_text,
                     )
-                    self._handle_api_order_success(client, page, config, slot, result)
-                    return slot, False, False
+                    field_id = str(field.get("fieldId") or "").strip() or None
+                    verified_ok = self._handle_api_order_success(
+                        client,
+                        page,
+                        config,
+                        slot,
+                        result,
+                        field_id=field_id,
+                    )
+                    if verified_ok:
+                        return slot, False, False
+                    return None, False, True
 
                 if result.kind == "captcha":
                     self._consecutive_server_errors = 0
@@ -401,9 +442,7 @@ class ApiRushBooker(RushBooker):
                         return None, False, True
                     return None, False, False
 
-                if result.code in _SERVER_ERROR_CODES or any(
-                    keyword in result.msg for keyword in _SERVER_ERROR_KEYWORDS
-                ):
+                if is_server_error(result.raw):
                     self._consecutive_server_errors += 1
                 else:
                     self._consecutive_server_errors = 0
@@ -417,6 +456,18 @@ class ApiRushBooker(RushBooker):
 
         return None, False, False
 
+    def _is_timeout_error(self, exc: Exception) -> bool:
+        if isinstance(exc, TimeoutError):
+            return True
+        message = str(exc).lower()
+        return any(token in message for token in ("timeout", "timed out", "abort", "超时"))
+
+    def _log_empty_grid_wait(self, message: str) -> None:
+        now = time.monotonic()
+        if self._last_api_empty_log_at == 0.0 or now - self._last_api_empty_log_at >= 5.0:
+            self._last_api_empty_log_at = now
+            self.events.put(("log", message))
+
     def _handle_api_order_success(
         self,
         client: SportsApiClient,
@@ -424,48 +475,57 @@ class ApiRushBooker(RushBooker):
         config: RushConfig,
         slot: Slot,
         result: OrderResult,
-    ) -> None:
-        order_id = str(result.data or "").strip()
-        verified = False
-        order_state = ""
+        *,
+        field_id: str | None = None,
+    ) -> bool:
+        order_id = normalize_order_id(result.data)
+        if not order_id:
+            self.events.put(
+                ("log", "接口返回成功但缺少有效订单号，结果待核实；已停止自动操作以避免重复下单，请到我的订单核对。")
+            )
+            self._stop_automatically()
+            return False
 
-        if order_id:
-            self.events.put(("log", f"接口已返回订单号 {order_id}，正在核实订单…"))
+        start_hour = int(slot.hour.split(":", 1)[0])
+        schedule_time = f"{start_hour:02d}:00-{start_hour + 1:02d}:00"
+        self.events.put(("log", f"接口已返回订单号 {order_id}，正在核实订单…"))
+
+        evaluation: dict[str, Any] = {
+            "status": "unverified",
+            "verified": False,
+            "orderState": "",
+            "reason": "未获取到订单详情",
+        }
+        for attempt in range(1, _VERIFY_MAX_ATTEMPTS + 1):
             try:
                 detail_resp = client.order_detail(order_id)
-                detail_data = detail_resp.get("data") or {}
-                if isinstance(detail_data, dict):
-                    order_state = str(detail_data.get("orderstateid") or "")
-                    spaces = detail_data.get("space") or []
-                    if isinstance(spaces, list) and spaces and isinstance(spaces[0], dict):
-                        schedule_date = str(spaces[0].get("scheduleDate") or "")
-                        if config.target_date.isoformat() in schedule_date:
-                            verified = True
-            except Exception:
-                verified = False
-
-        if verified:
-            self.events.put(
-                (
-                    "log",
-                    f"已核实抢场成功（订单号 {order_id}，状态 {order_state or '已生成'}）："
-                    f"{slot.venue} {slot.date.isoformat()} {slot.hour} {slot.court}，请尽快付款。",
+                evaluation = evaluate_order_detail(
+                    detail_resp,
+                    venue_id=self._venue_id,
+                    target_date=config.target_date,
+                    schedule_time=schedule_time,
+                    field_name=slot.court,
+                    field_id=field_id,
                 )
-            )
-        else:
-            self.events.put(
-                (
-                    "log",
-                    f"接口返回成功、订单号 {order_id or '未知'}，请到我的订单确认并及时付款。",
-                )
-            )
+            except Exception as exc:
+                evaluation = {
+                    "status": "unverified",
+                    "verified": False,
+                    "orderState": "",
+                    "reason": str(exc),
+                }
+            if evaluation["status"] != "unverified":
+                break
+            if attempt < _VERIFY_MAX_ATTEMPTS:
+                self._wait_interruptibly(_VERIFY_RETRY_DELAY_SECONDS)
+                if self.stop_event.is_set():
+                    break
 
         try:
-            if order_id:
-                page.evaluate(
-                    "(id) => sessionStorage.setItem('newOrderDetailsId', id)",
-                    order_id,
-                )
+            page.evaluate(
+                "(id) => sessionStorage.setItem('newOrderDetailsId', id)",
+                order_id,
+            )
             page.goto(
                 f"{BOOKING_RULES['schoolOrigin']}{_ORDER_DETAIL_ROUTE}",
                 wait_until="domcontentloaded",
@@ -473,6 +533,92 @@ class ApiRushBooker(RushBooker):
             )
             page.bring_to_front()
         except Exception:
+            pass
+
+        status = evaluation["status"]
+        order_state = evaluation.get("orderState") or "未知"
+        reason = evaluation.get("reason") or ""
+
+        if status == "confirmed":
+            self.events.put(
+                (
+                    "log",
+                    f"已核实抢场成功（已确认，订单号 {order_id}，状态 {order_state}）："
+                    f"{slot.venue} {slot.date.isoformat()} {slot.hour} {slot.court}。",
+                )
+            )
+            return True
+
+        if status == "unpaid":
+            self.events.put(
+                (
+                    "log",
+                    f"已核实抢场成功（待付款，订单号 {order_id}，状态 {order_state}）："
+                    f"{slot.venue} {slot.date.isoformat()} {slot.hour} {slot.court}，请尽快完成付款。",
+                )
+            )
+            return True
+
+        if status == "cancelled":
+            self.events.put(
+                (
+                    "log",
+                    f"预约未成功，订单已取消或支付超时（订单号 {order_id}，状态 {order_state}），"
+                    "已停止自动操作，请到我的订单核对。",
+                )
+            )
+            self._stop_automatically()
+            return False
+
+        if status == "mismatch":
+            self.events.put(
+                (
+                    "log",
+                    f"订单号 {order_id} 与目标场次不符（{reason}），结果待核实；"
+                    "已停止自动操作以避免重复下单，请到我的订单核对。",
+                )
+            )
+            self._stop_automatically()
+            return False
+
+        if status == "unknown_state":
+            self.events.put(
+                (
+                    "log",
+                    f"订单号 {order_id} 状态异常（{reason}），结果待核实；"
+                    "已停止自动操作以避免重复下单，请到我的订单核对。",
+                )
+            )
+            self._stop_automatically()
+            return False
+
+        self.events.put(
+            (
+                "log",
+                f"接口返回成功、订单号 {order_id}，但订单复核失败（{reason}），结果待核实；"
+                "已停止自动操作以避免重复下单，请到我的订单核对。",
+            )
+        )
+        self._stop_automatically()
+        return False
+
+    def _append_rush_error_log(
+        self,
+        config: RushConfig,
+        court: int,
+        hour_text: str,
+        exc: Exception,
+    ) -> None:
+        timestamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        line = (
+            f"[{timestamp}] {config.venue.key} {config.target_date.isoformat()} "
+            f"{hour_text} court={court} error={type(exc).__name__} "
+            f"msg={json.dumps(str(exc), ensure_ascii=False)}\n"
+        )
+        try:
+            with self._log_path.open("a", encoding="utf-8") as handle:
+                handle.write(line)
+        except OSError:
             pass
 
     def _append_rush_log(

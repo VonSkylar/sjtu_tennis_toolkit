@@ -6,7 +6,7 @@ export function environment() {
   const storage=store=>({get:async keys=>Object.fromEntries((Array.isArray(keys)?keys:[keys]).map(k=>[k,structuredClone(store[k])])),set:async values=>Object.assign(store,structuredClone(values))});
   const env={now:()=>time,setTime:n=>{time=n;},local,session,tabs,trace,timers,alarms,audioEvents:[],offscreenOpen:false,
     outcome:"success",slots:[{court:"场地6",hour:"19:00"}],daily:false,frequent:0,manual:false,submits:0,
-    apiCandidates:[{hour:"21:00",court:4,fieldId:"field-4"}],apiOutcomes:[],apiDateFound:true,apiSubmits:0,apiVerified:true};
+    apiCandidates:[{hour:"21:00",court:4,fieldId:"field-4"}],apiOutcomes:[],apiDateFound:true,apiSubmits:0,apiVerified:true,apiVerifyStatus:null,apiOrderState:"0",apiVerifyReason:""};
   const api={
     storage:{local:storage(local),session:storage(session)},
     runtime:{getURL:path=>"chrome-extension://test/"+path,sendMessage:async m=>{
@@ -43,7 +43,7 @@ export function environment() {
           const nextOutcome=env.apiOutcomes.length?env.apiOutcomes.shift():{code:0,msg:"操作成功",data:"ord-api-1",responseKind:"success",serverError:false,dailyLimit:false};
           return {...response,kind:"ready",clicked:true,...nextOutcome};
         }
-        if(m.action==="api_verify_order") return {...response,kind:"ready",orderId:m.orderId,verified:env.apiVerified,orderState:"0"};
+        if(m.action==="api_verify_order") return {...response,kind:"ready",orderId:m.orderId,verified:env.apiVerified,verifyStatus:env.apiVerifyStatus||(env.apiVerified?"unpaid":"unverified"),orderState:env.apiOrderState,reason:env.apiVerifyReason};
         if(m.action==="scan") return {...response,kind:"ready",slots:env.slots};
         if(m.action==="dates") return {...response,kind:"ready",ready:true,targetFound:true};
         if(m.action==="grid") return {...response,kind:"ready",ready:true};

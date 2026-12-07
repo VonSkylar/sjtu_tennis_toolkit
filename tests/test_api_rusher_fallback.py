@@ -137,8 +137,16 @@ class ApiRusherFallbackTest(unittest.TestCase):
         mock_client.order_detail.return_value = {
             "code": 0,
             "data": {
+                "venueid": "venue-east",
                 "orderstateid": "0",
-                "space": [{"scheduleDate": config.target_date.isoformat()}],
+                "space": [
+                    {
+                        "scheduleDate": config.target_date.isoformat(),
+                        "scheduleTime": "20:00-21:00",
+                        "subSitename": "场地6",
+                        "subSiteId": "field-6",
+                    }
+                ],
             },
         }
 
@@ -187,6 +195,182 @@ class ApiRusherFallbackTest(unittest.TestCase):
                 logs.append(msg)
         self.assertTrue(any("静默续登未恢复" in msg for msg in logs))
         self.assertTrue(any("登录态已恢复" in msg for msg in logs))
+
+    def _make_booker_for_order_tests(self, mock_client: Mock):
+        config = parse_rush_config(
+            "20:00-21:00",
+            "east",
+            "1",
+            now=dt.datetime.now(),
+            release_time_text=dt.datetime.now().strftime("%H:%M:%S"),
+        )
+        events: queue.Queue = queue.Queue()
+        booker = ApiRushBooker(lambda: config, events, log_path=self.log_path)
+        booker._api_client = mock_client
+        booker._venue_id = "venue-east"
+        booker._motion_type = {"id": "mt-1", "name": "网球", "tension": "3"}
+        booker._wait_interruptibly = Mock()
+        mock_client.date_list.return_value = {
+            "code": 0,
+            "data": [{"date": config.target_date.isoformat(), "dateId": "d-1"}],
+        }
+        mock_client.field_situation.return_value = {"code": 0, "data": _build_fields()}
+        return config, events, booker
+
+    def _drain_logs(self, events: queue.Queue) -> list[str]:
+        logs = []
+        while not events.empty():
+            kind, msg = events.get_nowait()
+            if kind == "log":
+                logs.append(msg)
+        return logs
+
+    def test_confirm_order_timeout_and_network_error_stop_without_retry(self) -> None:
+        for exc in (TimeoutError("confirm timeout"), RuntimeError("HTTP 502 non-JSON")):
+            with self.subTest(exc=type(exc).__name__):
+                mock_client = Mock()
+                mock_client.confirm_order.side_effect = exc
+                config, events, booker = self._make_booker_for_order_tests(mock_client)
+                mock_page = Mock()
+
+                with patch.object(RushBooker, "_rush_until_deadline") as fallback_mock:
+                    result = booker._rush_until_deadline(mock_page, TimeoutError, config)
+
+                self.assertIsNone(result)
+                self.assertTrue(booker.stop_event.is_set())
+                self.assertEqual(mock_client.confirm_order.call_count, 1)
+                fallback_mock.assert_not_called()
+                logs = self._drain_logs(events)
+                self.assertTrue(any("结果不明确" in msg and "避免重复下单" in msg for msg in logs))
+                self.assertIn(type(exc).__name__, self.log_path.read_text(encoding="utf-8"))
+
+    def test_order_detail_retries_up_to_three_times_and_recovers(self) -> None:
+        mock_client = Mock()
+        config, events, booker = self._make_booker_for_order_tests(mock_client)
+        mock_client.confirm_order.return_value = OrderResult(
+            code=0,
+            msg="操作成功",
+            data="ord-retry-ok",
+            kind="success",
+            raw={"code": 0, "data": "ord-retry-ok"},
+        )
+        mock_client.order_detail.side_effect = [
+            RuntimeError("temporary error"),
+            {"code": 500, "data": None},
+            {
+                "code": 0,
+                "data": {
+                    "venueid": "venue-east",
+                    "orderstateid": "1",
+                    "space": [
+                        {
+                            "scheduleDate": config.target_date.isoformat(),
+                            "scheduleTime": "20:00-21:00",
+                            "subSitename": "场地1",
+                            "subSiteId": "field-1",
+                        }
+                    ],
+                },
+            },
+        ]
+        mock_page = Mock()
+        result = booker._rush_until_deadline(mock_page, TimeoutError, config)
+        self.assertIsNotNone(result)
+        self.assertEqual(mock_client.confirm_order.call_count, 1)
+        self.assertEqual(mock_client.order_detail.call_count, 3)
+        logs = self._drain_logs(events)
+        self.assertTrue(any("已核实抢场成功（已确认" in msg for msg in logs))
+
+    def test_order_detail_failures_invalid_id_mismatch_and_cancelled_stop_without_resubmit(self) -> None:
+        cases = [
+            ("invalid_order_id", True, None, "缺少有效订单号"),
+            ("empty_order_id", "", None, "缺少有效订单号"),
+            ("verify_3_failures", "ord-fail", [RuntimeError("err1"), RuntimeError("err2"), RuntimeError("err3")], "复核失败"),
+            (
+                "mismatch",
+                "ord-mismatch",
+                [
+                    {
+                        "code": 0,
+                        "data": {
+                            "venueid": "venue-east",
+                            "orderstateid": "1",
+                            "space": [
+                                {
+                                    "scheduleDate": "2099-01-01",
+                                    "scheduleTime": "20:00-21:00",
+                                    "subSitename": "场地1",
+                                    "subSiteId": "field-1",
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "不符",
+            ),
+            (
+                "cancelled",
+                "ord-cancel",
+                [
+                    {
+                        "code": 0,
+                        "data": {
+                            "venueid": "venue-east",
+                            "orderstateid": "2",
+                            "space": [
+                                {
+                                    "scheduleDate": "TODAY",
+                                    "scheduleTime": "20:00-21:00",
+                                    "subSitename": "场地1",
+                                    "subSiteId": "field-1",
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "已取消",
+            ),
+        ]
+        for label, raw_order_id, detail_side_effect, expected_log in cases:
+            with self.subTest(case=label):
+                mock_client = Mock()
+                config, events, booker = self._make_booker_for_order_tests(mock_client)
+                mock_client.confirm_order.return_value = OrderResult(
+                    code=0,
+                    msg="操作成功",
+                    data=raw_order_id,
+                    kind="success",
+                    raw={"code": 0, "data": raw_order_id},
+                )
+                if detail_side_effect is not None:
+                    resolved = []
+                    for item in detail_side_effect:
+                        if isinstance(item, dict) and isinstance(item.get("data"), dict):
+                            item = {
+                                **item,
+                                "data": {
+                                    **item["data"],
+                                    "space": [
+                                        {
+                                            **s,
+                                            "scheduleDate": config.target_date.isoformat()
+                                            if s.get("scheduleDate") == "TODAY"
+                                            else s.get("scheduleDate"),
+                                        }
+                                        for s in item["data"]["space"]
+                                    ],
+                                },
+                            }
+                        resolved.append(item)
+                    mock_client.order_detail.side_effect = resolved
+
+                result = booker._rush_until_deadline(Mock(), TimeoutError, config)
+                self.assertIsNone(result)
+                self.assertTrue(booker.stop_event.is_set())
+                self.assertEqual(mock_client.confirm_order.call_count, 1)
+                logs = self._drain_logs(events)
+                self.assertTrue(any(expected_log in msg for msg in logs), logs)
+                self.assertFalse(any("已核实抢场成功" in msg for msg in logs), logs)
 
 
 if __name__ == "__main__":

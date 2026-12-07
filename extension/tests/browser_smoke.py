@@ -68,7 +68,23 @@ def run():
                     return
                 if "/venue/personal/personalOrderDetail" in url:
                     api_requests.append({"path": "orderDetail"})
-                    route.fulfill(status=200, content_type="application/json", body=json.dumps({"code": 0, "data": {"orderstateid": "0", "space": [{"scheduleDate": api_mock["target_date"]}]}}))
+                    route.fulfill(
+                        status=200,
+                        content_type="application/json",
+                        body=json.dumps({
+                            "code": 0,
+                            "data": {
+                                "venueid": "3466293b-a7d8-45be-a918-8526e3bed4c5",
+                                "orderstateid": "0",
+                                "space": [{
+                                    "scheduleDate": api_mock["target_date"],
+                                    "scheduleTime": "21:00-22:00",
+                                    "subSitename": "场地4",
+                                    "subSiteId": "f-4",
+                                }],
+                            },
+                        }),
+                    )
                     return
             route.fulfill(status=200, content_type="text/html", body=FIXTURE.replace("__FIXTURE_CONFIG__", json.dumps(config)))
         context.route("https://sports.sjtu.edu.cn/**", handle_school_route)
