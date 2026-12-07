@@ -138,6 +138,33 @@ class RuntimeTest(unittest.TestCase):
             (work / "rate_limit_until.txt").write_text("2020-01-01T00:10", encoding="utf-8")
             self.assertEqual(runtime.read_legacy_desktop_state(work, now_ms=now_before), {})
 
+    def test_read_legacy_rolling_dates_fills_date_text_and_preserves_auto_order_false(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "monitor_state.json").write_text(
+                json.dumps(
+                    {
+                        "venue_keys": ["east"],
+                        "huxiaoming_court_scope": "all",
+                        "date_text": "",
+                        "use_default_dates": True,
+                        "start_time": "17:00",
+                        "end_time": "22:00",
+                        "interval_seconds": 25,
+                        "auto_order_enabled": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # 2026-12-07 15:00:00+08:00 (after 12:00 releaseHour, before 21:00 closeHour-1) -> 8 days
+            now_ms = 1_796_626_800_000
+            migrated = runtime.read_legacy_desktop_state(work, now_ms=now_ms)
+            mon = migrated["settings"]["monitor"]
+            self.assertEqual(mon["useDefaultDates"], True)
+            self.assertEqual(mon["autoOrder"], False)
+            self.assertEqual(mon["interval"], 25)
+            self.assertEqual(mon["dateText"], "2026-12-07~2026-12-14")
+
 
 class DesktopLauncherTest(unittest.TestCase):
     def test_build_chromium_launch_args_and_desktop_url(self) -> None:
@@ -162,30 +189,40 @@ class DesktopLauncherTest(unittest.TestCase):
 
     def test_real_chromium_desktop_mode_and_legacy_migration(self) -> None:
         ext_dir = ROOT / "extension"
-        legacy = {
-            "settings": {
-                "monitor": {
-                    "venues": ["east"],
-                    "scope": "all",
-                    "dateText": "2026-12-10",
-                    "useDefaultDates": False,
-                    "start": 18,
-                    "end": 21,
-                    "interval": 33,
-                    "autoOrder": False,
-                },
-                "rush": {
-                    "venue": "huxiaoming",
-                    "scope": "indoor",
-                    "court": 7,
-                    "releaseTime": "12:00:00",
-                    "times": ["20:00-21:00", "21:00-22:00"],
-                    "submitMode": "api",
-                },
-            }
-        }
         errors: list[str] = []
-        with tempfile.TemporaryDirectory(prefix="sjtu-desktop-test-") as profile, sync_playwright() as p:
+        with tempfile.TemporaryDirectory(prefix="sjtu-desktop-work-") as work_dir, tempfile.TemporaryDirectory(
+            prefix="sjtu-desktop-test-"
+        ) as profile, sync_playwright() as p:
+            work = Path(work_dir)
+            (work / "monitor_state.json").write_text(
+                json.dumps(
+                    {
+                        "venue_keys": ["east"],
+                        "huxiaoming_court_scope": "all",
+                        "date_text": "",
+                        "use_default_dates": True,
+                        "start_time": "18:00",
+                        "end_time": "21:00",
+                        "interval_seconds": 33,
+                        "auto_order_enabled": False,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (work / "rush_state.json").write_text(
+                json.dumps(
+                    {
+                        "venue_key": "huxiaoming",
+                        "huxiaoming_court_scope": "indoor",
+                        "court": 7,
+                        "release_time": "12:00:00",
+                        "time_ranges": ["20:00-21:00", "21:00-22:00"],
+                        "submit_mode": "api",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            legacy = runtime.read_legacy_desktop_state(work)
             context = p.chromium.launch_persistent_context(
                 profile,
                 channel="chromium",
@@ -225,16 +262,25 @@ class DesktopLauncherTest(unittest.TestCase):
                 self.assertTrue(has_desktop_class)
                 self.assertTrue(has_columns)
                 self.assertIsNone(page.viewport_size)
-                self.assertEqual(status_detail, "本地桌面版 · 关闭浏览器将停止任务")
+                self.assertEqual(status_detail, "桌面版 · 关全部窗口退出，仅关此窗可从学校页扩展图标重开")
                 self.assertTrue(state_resp["ok"])
                 self.assertEqual(state_resp["data"]["settings"]["monitor"]["interval"], 33)
-                self.assertEqual(state_resp["data"]["settings"]["monitor"]["dateText"], "2026-12-10")
+                self.assertTrue(state_resp["data"]["settings"]["monitor"]["useDefaultDates"])
+                self.assertFalse(state_resp["data"]["settings"]["monitor"]["autoOrder"])
                 self.assertEqual(state_resp["data"]["settings"]["rush"]["court"], 7)
                 self.assertEqual(errors, [])
 
-                # Switch to rush mode (5 time rows) and verify it fits cleanly without clipping
+                # Edit monitor, switch to rush within 500ms debounce, edit rush, and verify both persist
+                page.fill("#monitor-form [name=interval]", "45")
                 page.click("#mode-rush")
                 page.wait_for_function("() => !document.getElementById('rush-form').hidden")
+                page.select_option("#rush-form [name=court]", "6")
+                page.wait_for_timeout(800)
+                both_resp = page.evaluate("() => chrome.runtime.sendMessage({ type: 'GET_STATE' })")
+                self.assertEqual(both_resp["data"]["settings"]["monitor"]["interval"], 45)
+                self.assertEqual(both_resp["data"]["settings"]["rush"]["court"], 6)
+
+                # Switch to rush mode (5 time rows) and verify it fits cleanly without clipping
                 rush_layout = page.evaluate("""() => {
                   const startBox = document.getElementById('start').getBoundingClientRect();
                   const openBox = document.getElementById('open-venue').getBoundingClientRect();
@@ -252,7 +298,7 @@ class DesktopLauncherTest(unittest.TestCase):
                 self.assertGreater(rush_layout["openHeight"], 0)
 
                 # Verify that migrating a second time is a no-op
-                state_before = re.sub(r"\s+", "", json.dumps(state_resp["data"]["settings"]))
+                state_before = re.sub(r"\s+", "", json.dumps(both_resp["data"]["settings"]))
                 active_worker = context.service_workers[0]
                 self.assertFalse(
                     desktop._seed_legacy_state(

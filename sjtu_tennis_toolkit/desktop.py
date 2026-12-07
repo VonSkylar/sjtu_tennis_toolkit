@@ -186,6 +186,9 @@ def run_desktop(
                 timeout=10000,
             )
 
+            # Keep the session alive while any browser window (controller or school tab)
+            # remains open so closing only the controller window does not kill a running
+            # task or an open payment page; exit once all Chromium windows are closed.
             while context.pages:
                 try:
                     context.wait_for_event("close", timeout=1000)

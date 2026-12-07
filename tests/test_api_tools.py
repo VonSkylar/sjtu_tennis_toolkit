@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import unittest
 
-from sjtu_tennis_toolkit.api.capture import compare_payloads, sanitize_headers
+from sjtu_tennis_toolkit.api.capture import compare_payloads, confirm_order_route_pattern, sanitize_headers
 from sjtu_tennis_toolkit.api.probe import _sanitize_user
+from sjtu_tennis_toolkit.runtime import load_booking_rules
 
 
 class ApiToolsTest(unittest.TestCase):
@@ -52,6 +53,16 @@ class ApiToolsTest(unittest.TestCase):
             _sanitize_user({"userId": "secret", "name": "Alice", "userType": "01"}),
             {"present": True, "keys": ["name", "userId", "userType"], "userType": "01"},
         )
+
+    def test_confirm_order_route_pattern_reads_shared_rules(self) -> None:
+        rules = load_booking_rules()
+        self.assertEqual(confirm_order_route_pattern(rules), "**/venue/personal/ConfirmOrder*")
+        self.assertEqual(
+            confirm_order_route_pattern({"api": {"endpoints": {"confirmOrder": "custom/v2/Order"}}}),
+            "**/custom/v2/Order*",
+        )
+        with self.assertRaises(ValueError):
+            confirm_order_route_pattern({"api": {"endpoints": {}}})
 
 
 if __name__ == "__main__":

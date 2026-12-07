@@ -5,7 +5,19 @@ import {
 } from "./rules.js";
 const $=id=>document.getElementById(id),monitor=$("monitor-form"),rush=$("rush-form");
 const isDesktop=new URLSearchParams(location.search).get("desktop")==="1";
-let mode="monitor",snapshot=null,initialized=false,saving=null,pendingSave=null,requestBusy=false,lastLogs="",lastSlots="";
+let mode="monitor",snapshot=null,initialized=false,requestBusy=false,lastLogs="",lastSlots="";
+const savingTimers={monitor:null,rush:null};
+const pendingSaves={monitor:null,rush:null};
+function clearPendingSave(targetMode) {
+  if(savingTimers[targetMode]!==null) {clearTimeout(savingTimers[targetMode]);savingTimers[targetMode]=null;}
+  pendingSaves[targetMode]=null;
+}
+function flushPendingSave(targetMode) {
+  const pendingConfig=pendingSaves[targetMode];
+  clearPendingSave(targetMode);
+  if(!pendingConfig) return;
+  chrome.runtime.sendMessage({type:"SAVE_SETTINGS",mode:targetMode,config:pendingConfig}).catch(()=>{});
+}
 let useDefaultDates=true;
 function layoutDesktopColumns() {
   const main=document.querySelector("main");
@@ -108,8 +120,8 @@ function apply(settings) {
   for(const name of ["venue","scope","releaseTime"]) f(rush,name).value=r[name];f(rush,"submitMode").value=r.submitMode||DEFAULT_SUBMIT_MODE;updateCourts(r.court);
   $("time-rows").replaceChildren(...r.times.map(timeRow));numberRows();
 }
-function config() {
-  if(mode==="monitor") return {venues:[...monitor.querySelectorAll('[name="venue"]:checked')].map(el=>el.value),scope:f(monitor,"scope").value,dateText:f(monitor,"dateText").value,useDefaultDates,start:Number(f(monitor,"start").value),end:Number(f(monitor,"end").value),interval:Number(f(monitor,"interval").value),autoOrder:f(monitor,"autoOrder").checked};
+function config(targetMode=mode) {
+  if(targetMode==="monitor") return {venues:[...monitor.querySelectorAll('[name="venue"]:checked')].map(el=>el.value),scope:f(monitor,"scope").value,dateText:f(monitor,"dateText").value,useDefaultDates,start:Number(f(monitor,"start").value),end:Number(f(monitor,"end").value),interval:Number(f(monitor,"interval").value),autoOrder:f(monitor,"autoOrder").checked};
   const time=f(rush,"releaseTime").value;
   return {venue:f(rush,"venue").value,scope:f(rush,"scope").value,court:Number(f(rush,"court").value),submitMode:f(rush,"submitMode").value,releaseTime:time.length===5?time+":00":time,times:[...$("time-rows").querySelectorAll("select")].map(el=>el.value)};
 }
@@ -172,8 +184,8 @@ function render(state) {
   $("status-badge").className="badge"+(active&&!['manual','login'].includes(t.status)?" running":["unknown","limited","failed"].includes(t?.status)?" error":"");
   $("status-text").textContent=cooldown?`每日请求额度已用完，${chinaDate(state.cooldown)} ${chinaTime(state.cooldown).slice(0,5)} 后可再试`:t?.message||"设置条件后即可开始";
   $("status-detail").textContent=active
-    ? `${t.mode==="monitor"?"监控":"抢场"}任务运行中 · ${isDesktop?"请保持浏览器打开":"侧边栏可关闭"}`
-    : (isDesktop?"本地桌面版 · 关闭浏览器将停止任务":"关闭侧边栏不会停止任务");
+    ? `${t.mode==="monitor"?"监控":"抢场"}运行中 · ${isDesktop?"仅关此窗仍继续，点学校页扩展图标可重开":"侧边栏可关闭"}`
+    : (isDesktop?"桌面版 · 关全部窗口退出，仅关此窗可从学校页扩展图标重开":"关闭侧边栏不会停止任务");
   $("start").textContent=mode==="monitor"?"开始监控":"开始抢场";$("start").disabled=active||cooldown||requestBusy;
   $("stop").disabled=!active||requestBusy;$("resume").hidden=!(active&&t.status==="manual");
   const alarming=Boolean(t?.alarming);
@@ -214,10 +226,13 @@ async function act(type,extra={}) {requestBusy=true;if(snapshot) render(snapshot
 function changed(event) {
   if(!initialized) return;
   if(event?.target===f(monitor,"dateText")) useDefaultDates=false;
-  clearTimeout(saving);const changedMode=mode,changedConfig=config();
-  pendingSave={mode:changedMode,config:changedConfig};
-  saving=setTimeout(async()=>{
-    pendingSave=null;
+  const changedMode=event?.currentTarget===rush?"rush":event?.currentTarget===monitor?"monitor":mode;
+  const changedConfig=config(changedMode);
+  clearPendingSave(changedMode);
+  pendingSaves[changedMode]=changedConfig;
+  savingTimers[changedMode]=setTimeout(async()=>{
+    savingTimers[changedMode]=null;
+    pendingSaves[changedMode]=null;
     try{const state=await send("SAVE_SETTINGS",{mode:changedMode,config:changedConfig});error();render(state);}catch(e){error(e.message);}
   },500);
 }
@@ -231,7 +246,7 @@ $("add-time").addEventListener("click",()=>{
   const next=rushTimes.find(time=>!used.has(time));
   if(next) {$("time-rows").append(timeRow(next));numberRows();changed();}
 });
-$("start").addEventListener("click",()=>{clearTimeout(saving);pendingSave=null;act("START",{mode,config:config()});});
+$("start").addEventListener("click",()=>{clearPendingSave(mode);act("START",{mode,config:config()});});
 $("stop").addEventListener("click",()=>act("STOP"));$("resume").addEventListener("click",()=>act("RESUME"));$("stop-alarm").addEventListener("click",()=>act("STOP_ALARM"));$("stop-alarm-banner").addEventListener("click",()=>act("STOP_ALARM"));$("copy-logs").addEventListener("click",copyLogs);
 $("open-venue").addEventListener("click",()=>{
   const venue=mode==="rush"
@@ -239,12 +254,7 @@ $("open-venue").addEventListener("click",()=>{
     : (monitor.querySelector('[name="venue"]:checked')?.value||"huxiaoming");
   act("OPEN_VENUE",{venue});
 });
-$("reset").addEventListener("click",async()=>{clearTimeout(saving);pendingSave=null;const state=await act("RESET",{mode});if(state) {apply(state.settings);render(state);}});
-window.addEventListener("pagehide",()=>{
-  if(!pendingSave) return;
-  const {mode:pendingMode,config:pendingConfig}=pendingSave;
-  pendingSave=null;
-  chrome.runtime.sendMessage({type:"SAVE_SETTINGS",mode:pendingMode,config:pendingConfig}).catch(()=>{});
-});
+$("reset").addEventListener("click",async()=>{clearPendingSave(mode);const state=await act("RESET",{mode});if(state) {apply(state.settings);render(state);}});
+window.addEventListener("pagehide",()=>{for(const m of ["monitor","rush"]) flushPendingSave(m);});
 chrome.runtime.onMessage.addListener(message=>{if(message.type==="STATE_CHANGED") refresh();});
 setInterval(tickClock,1000);setInterval(refresh,3000);refresh();

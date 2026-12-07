@@ -79,7 +79,34 @@ def _parse_hour_int(value: Any) -> int | None:
     return None
 
 
-def _parse_monitor_legacy(path: Path) -> dict[str, Any] | None:
+def default_monitor_date_text(
+    rules: dict[str, Any],
+    *,
+    now_ms: int | None = None,
+) -> str:
+    """Compute the Beijing-time rolling default monitor date range."""
+    current_ms = now_ms if now_ms is not None else int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+    now_cst = dt.datetime.fromtimestamp(current_ms / 1000.0, tz=CHINA_TZ)
+    close_hour = int(rules["closeHour"])
+    release_hour = int(rules["releaseHour"])
+    days_ahead = int(rules["bookingDaysAhead"])
+    max_dates = days_ahead + 1
+    if now_cst.hour >= close_hour - 1:
+        start = now_cst.date() + dt.timedelta(days=1)
+        visible_days = days_ahead
+    else:
+        start = now_cst.date()
+        visible_days = max_dates if now_cst.hour >= release_hour else days_ahead
+    end = start + dt.timedelta(days=visible_days - 1)
+    return f"{start.isoformat()}~{end.isoformat()}"
+
+
+def _parse_monitor_legacy(
+    path: Path,
+    *,
+    rules: dict[str, Any] | None = None,
+    now_ms: int | None = None,
+) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
@@ -108,6 +135,12 @@ def _parse_monitor_legacy(path: Path) -> dict[str, Any] | None:
         out["interval"] = raw["interval_seconds"]
     if isinstance(raw.get("auto_order_enabled"), bool):
         out["autoOrder"] = raw["auto_order_enabled"]
+    if out.get("useDefaultDates") is True and not str(out.get("dateText") or "").strip():
+        try:
+            active_rules = rules if rules is not None else load_booking_rules()
+            out["dateText"] = default_monitor_date_text(active_rules, now_ms=now_ms)
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
     return out or None
 
 
@@ -161,9 +194,13 @@ def read_legacy_desktop_state(
     """Read optional legacy JSON/text state files for one-time migration."""
     base = Path(work_dir) if work_dir is not None else Path.cwd()
     current_ms = now_ms if now_ms is not None else int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+    try:
+        rules: dict[str, Any] | None = load_booking_rules()
+    except (OSError, ValueError):
+        rules = None
 
     settings: dict[str, Any] = {}
-    monitor = _parse_monitor_legacy(base / "monitor_state.json")
+    monitor = _parse_monitor_legacy(base / "monitor_state.json", rules=rules, now_ms=current_ms)
     if monitor:
         settings["monitor"] = monitor
     rush = _parse_rush_legacy(base / "rush_state.json")

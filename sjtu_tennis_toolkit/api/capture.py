@@ -164,6 +164,16 @@ def _ensure_api_loaded(page: Any, ext_dir: Path) -> None:
     page.add_script_tag(content=(ext_dir / "api.js").read_text(encoding="utf-8"))
 
 
+def confirm_order_route_pattern(rules: dict[str, Any]) -> str:
+    """Build a Playwright route glob matching the shared ConfirmOrder API endpoint."""
+    endpoint = str((((rules.get("api") or {}).get("endpoints") or {}).get("confirmOrder")) or "").strip()
+    if not endpoint:
+        raise ValueError("booking-rules.js 缺少 api.endpoints.confirmOrder")
+    if not endpoint.startswith("/"):
+        endpoint = "/" + endpoint
+    return f"**{endpoint}*"
+
+
 def run_capture_order(venue_key: str = "east", wait_seconds: int = 600) -> int:
     """Launch browser, intercept ConfirmOrder, decrypt, and compare with SJTU_API payload."""
     from playwright.sync_api import sync_playwright
@@ -203,7 +213,7 @@ def run_capture_order(venue_key: str = "east", wait_seconds: int = 600) -> int:
                 finally:
                     route.abort()
 
-            context.route("**/venue/personal/ConfirmOrder*", _handle_confirm_order)
+            context.route(confirm_order_route_pattern(rules), _handle_confirm_order)
 
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(target_url, wait_until="domcontentloaded", timeout=25000)

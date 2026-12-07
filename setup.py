@@ -33,9 +33,12 @@ EXTENSION_RUNTIME_FILES = (
 
 class BuildPyWithExtensionBundle(build_py):
     def run(self) -> None:
+        pkg_build_dir = Path(self.build_lib) / "sjtu_tennis_toolkit"
+        if pkg_build_dir.exists():
+            shutil.rmtree(pkg_build_dir)
         super().run()
         src_root = ROOT / "extension"
-        dest_root = Path(self.build_lib) / "sjtu_tennis_toolkit" / "extension_bundle"
+        dest_root = pkg_build_dir / "extension_bundle"
         for rel in EXTENSION_RUNTIME_FILES:
             src = src_root / rel
             if src.is_file():
