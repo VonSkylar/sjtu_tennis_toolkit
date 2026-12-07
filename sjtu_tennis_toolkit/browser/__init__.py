@@ -1,1 +1,0 @@
-# Browser (Playwright) automation subpackage.

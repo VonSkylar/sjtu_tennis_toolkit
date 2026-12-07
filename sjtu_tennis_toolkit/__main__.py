@@ -35,8 +35,8 @@ def main() -> None:
         from sjtu_tennis_toolkit.api.probe import run_api_probe
         sys.exit(run_api_probe(venue_key=args.venue))
     else:
-        from sjtu_tennis_toolkit.gui.web_app import main as gui_main
-        gui_main()
+        from sjtu_tennis_toolkit.desktop import main as desktop_main
+        desktop_main()
 
 
 if __name__ == "__main__":

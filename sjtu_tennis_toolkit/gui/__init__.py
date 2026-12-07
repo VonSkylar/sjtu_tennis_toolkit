@@ -1,1 +1,0 @@
-"""Desktop GUI host subpackage."""

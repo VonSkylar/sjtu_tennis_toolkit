@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +13,20 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tests.test_js_snippets import find_node  # noqa: E402
+
+def find_node() -> str | None:
+    """Locate a node binary, or None when the machine has none."""
+    candidates = [os.environ.get("SJTU_TENNIS_NODE"), shutil.which("node")]
+    home = Path.home()
+    for pattern in (
+        ".workbuddy/binaries/node/versions/*/node.exe",
+        ".workbuddy/binaries/node/versions/*/bin/node",
+    ):
+        candidates.extend(str(path) for path in sorted(home.glob(pattern), reverse=True))
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return candidate
+    return None
 
 
 def run_python_tests() -> int:

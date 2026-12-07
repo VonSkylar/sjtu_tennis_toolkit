@@ -1,8 +1,7 @@
-"""Capture and compare a real browser ConfirmOrder request without submitting it."""
+"""Capture and compare a real browser ConfirmOrder request using extension/api.js."""
 
 from __future__ import annotations
 
-import base64
 import datetime as dt
 import json
 import re
@@ -10,17 +9,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-from sjtu_tennis_toolkit.api.client import DEFAULT_REFERER, SportsApiClient
-from sjtu_tennis_toolkit.api.crypto import js_json
-from sjtu_tennis_toolkit.api.payload import (
-    build_order_payload,
-    build_spaces,
-    pick_motion_type,
+from sjtu_tennis_toolkit.runtime import (
+    USER_DATA_DIR,
+    load_booking_rules,
+    resolve_extension_dir,
+    venue_url,
 )
-from sjtu_tennis_toolkit.constants import BOOKING_RULES, USER_DATA_DIR
-from sjtu_tennis_toolkit.models import VENUES_BY_KEY
 
 _RSA_HOOK_INIT_SCRIPT = """(() => {
   window.__agyRsaInputs = [];
@@ -56,15 +50,6 @@ _RSA_HOOK_INIT_SCRIPT = """(() => {
   } catch (_) {}
 })();"""
 
-_DEVICE_ID_JS = """() => {
-  let id = localStorage.getItem("venue-device-id");
-  if (!id) {
-    id = "d-" + Date.now().toString(36) + "-" + Math.random().toString(36).substr(2, 9);
-    localStorage.setItem("venue-device-id", id);
-  }
-  return id;
-}"""
-
 _SESSION_KEY_RE = re.compile(r"^[0-9A-Z]{16}$")
 _TIMESTAMP_MS_RE = re.compile(r"^\d{13}$")
 
@@ -89,17 +74,6 @@ def sanitize_headers(headers: dict[str, str]) -> dict[str, str]:
         else:
             sanitized[key] = value
     return sanitized
-
-
-def decrypt_aes_gcm_body(body: str, key: str) -> str:
-    """Decrypt ``b64(iv).b64(ct+tag)`` using *key*."""
-    parts = body.split(".")
-    if len(parts) != 2:
-        raise ValueError(f"请求体格式异常，期望 2 段 Base64，实际 {len(parts)} 段")
-    iv = base64.b64decode(parts[0])
-    ct_and_tag = base64.b64decode(parts[1])
-    plaintext = AESGCM(key.encode("utf-8")).decrypt(iv, ct_and_tag, None)
-    return plaintext.decode("utf-8")
 
 
 def _typed_repr(value: Any) -> str:
@@ -182,16 +156,29 @@ def _our_confirm_headers(device_id: str) -> dict[str, str]:
     }
 
 
+def _ensure_api_loaded(page: Any, ext_dir: Path) -> None:
+    loaded = page.evaluate("() => Boolean(globalThis.SJTU_API && globalThis.SJTU_BOOKING_RULES)")
+    if loaded:
+        return
+    page.add_script_tag(content=(ext_dir / "booking-rules.js").read_text(encoding="utf-8"))
+    page.add_script_tag(content=(ext_dir / "api.js").read_text(encoding="utf-8"))
+
+
 def run_capture_order(venue_key: str = "east", wait_seconds: int = 600) -> int:
-    """Launch browser, intercept ConfirmOrder, decrypt, and compare with our payload."""
+    """Launch browser, intercept ConfirmOrder, decrypt, and compare with SJTU_API payload."""
     from playwright.sync_api import sync_playwright
 
-    venue = VENUES_BY_KEY.get(venue_key)
-    if not venue:
+    ext_dir = resolve_extension_dir()
+    rules = load_booking_rules(ext_dir)
+    venues = rules.get("venues") or {}
+    if venue_key not in venues:
         raise ValueError(f"未知场馆：{venue_key}")
-    url_id = str(BOOKING_RULES["venues"][venue_key]["id"])
 
-    print(f"[capture-order] 启动抓包对比工具：{venue.name} ({venue_key})", flush=True)
+    url_id = str(venues[venue_key]["id"])
+    venue_name = str(venues[venue_key]["name"])
+    target_url = venue_url(rules, venue_key)
+
+    print(f"[capture-order] 启动抓包对比工具：{venue_name} ({venue_key})", flush=True)
     print("[capture-order] 本工具会拦截并中止 ConfirmOrder 请求，不会真正下单。", flush=True)
 
     captured: dict[str, Any] = {}
@@ -219,7 +206,7 @@ def run_capture_order(venue_key: str = "east", wait_seconds: int = 600) -> int:
             context.route("**/venue/personal/ConfirmOrder*", _handle_confirm_order)
 
             page = context.pages[0] if context.pages else context.new_page()
-            page.goto(venue.url, wait_until="domcontentloaded", timeout=25000)
+            page.goto(target_url, wait_until="domcontentloaded", timeout=25000)
 
             print(
                 "[capture-order] 请在弹出的窗口里随便选一个可选空场（任意日期，如明天），"
@@ -254,14 +241,28 @@ def run_capture_order(venue_key: str = "east", wait_seconds: int = 600) -> int:
             aes_key = session_keys[-1]
             captured_tim = timestamps[-1] if timestamps else ""
             raw_body = str(captured.get("post_data") or "")
-            browser_plain = decrypt_aes_gcm_body(raw_body, aes_key)
+
+            _ensure_api_loaded(page, ext_dir)
+
+            browser_plain = page.evaluate(
+                """async ({ body, key }) => {
+                  const API = globalThis.SJTU_API;
+                  const parts = String(body).split(".");
+                  if (parts.length !== 2) {
+                    throw new Error(`请求体格式异常，期望 2 段 Base64，实际 ${parts.length} 段`);
+                  }
+                  const iv = API.base64ToBytes(parts[0]);
+                  const ctAndTag = API.base64ToBytes(parts[1]);
+                  const rawKey = new TextEncoder().encode(key);
+                  const cryptoKey = await crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["decrypt"]);
+                  const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv, tagLength: 128 }, cryptoKey, ctAndTag);
+                  return new TextDecoder().decode(plainBuf);
+                }""",
+                {"body": raw_body, "key": aes_key},
+            )
             browser_obj = json.loads(browser_plain)
 
-            device_id = str(page.evaluate(_DEVICE_ID_JS))
-            client = SportsApiClient(context.request, device_id)
-
             schedule_date_str = str(browser_obj.get("scheduleDate") or "")
-            target_date = dt.date.fromisoformat(schedule_date_str)
             b_spaces = browser_obj.get("spaces") or []
             if not b_spaces or not isinstance(b_spaces[0], dict):
                 raise RuntimeError("浏览器载荷缺少 spaces[0]")
@@ -269,46 +270,53 @@ def run_capture_order(venue_key: str = "east", wait_seconds: int = 600) -> int:
             schedule_time = str(b_spaces[0].get("scheduleTime") or "")
             hour = int(schedule_time.split(":", 1)[0])
 
-            venue_resp = client.venue_info(url_id)
-            venue_data = venue_resp.get("data") or {}
-            venue_id = str(venue_data["venueId"])
-            motion_type = pick_motion_type(venue_data)
-
-            dates_resp = client.date_list(url_id, str(motion_type["id"]), dt.date.today())
-            date_entries = dates_resp.get("data") or []
-            matched_date = next(
-                (
-                    entry
-                    for entry in date_entries
-                    if isinstance(entry, dict) and entry.get("date") == schedule_date_str
-                ),
-                None,
+            generated = page.evaluate(
+                """async ({ urlId, todayStr, scheduleDateStr, subSiteId, hour }) => {
+                  const API = globalThis.SJTU_API;
+                  const deviceId = API.getOrCreateDeviceId();
+                  const warm = await API.warmup(urlId);
+                  if (warm.kind !== "ready") {
+                    throw new Error(warm.message || "warmup 失败");
+                  }
+                  const dateRes = await API.findDateId(urlId, warm.motionType.id, todayStr, scheduleDateStr);
+                  if (dateRes.kind !== "ready" || !dateRes.found) {
+                    throw new Error(`date_list 中未找到日期 ${scheduleDateStr}`);
+                  }
+                  const gridRes = await API.queryCandidates(
+                    warm.motionType.id,
+                    scheduleDateStr,
+                    warm.venueId,
+                    dateRes.dateId,
+                    [],
+                    [],
+                  );
+                  if (gridRes.kind !== "ready") {
+                    throw new Error(gridRes.message || "field_situation 查询失败");
+                  }
+                  const matchedField = (gridRes.fields || []).find(
+                    f => f && typeof f === "object" && String(f.fieldId || "") === subSiteId
+                  );
+                  if (!matchedField) {
+                    throw new Error(`field_situation 中未找到 fieldId=${subSiteId}`);
+                  }
+                  const spaces = API.buildSpaces(matchedField, hour);
+                  const payload = API.buildOrderPayload(warm.venueId, warm.motionType, scheduleDateStr, spaces);
+                  return {
+                    deviceId,
+                    ourPlain: JSON.stringify(payload),
+                  };
+                }""",
+                {
+                    "urlId": url_id,
+                    "todayStr": dt.date.today().isoformat(),
+                    "scheduleDateStr": schedule_date_str,
+                    "subSiteId": sub_site_id,
+                    "hour": hour,
+                },
             )
-            if not isinstance(matched_date, dict):
-                raise RuntimeError(f"date_list 中未找到日期 {schedule_date_str}")
-            date_id = str(matched_date["dateId"])
 
-            situation_resp = client.field_situation(
-                motion_type_id=str(motion_type["id"]),
-                target_date=target_date,
-                venue_id=venue_id,
-                date_id=date_id,
-            )
-            fields = situation_resp.get("data") or []
-            matched_field = next(
-                (
-                    f
-                    for f in fields
-                    if isinstance(f, dict) and str(f.get("fieldId") or "") == sub_site_id
-                ),
-                None,
-            )
-            if not isinstance(matched_field, dict):
-                raise RuntimeError(f"field_situation 中未找到 fieldId={sub_site_id}")
-
-            our_spaces = build_spaces(matched_field, hour)
-            our_obj = build_order_payload(venue_id, motion_type, target_date, our_spaces)
-            our_plain = js_json(our_obj)
+            device_id = str(generated["deviceId"])
+            our_plain = str(generated["ourPlain"])
 
             diff = compare_payloads(browser_plain, our_plain)
             if diff["plaintext_identical"]:
@@ -330,14 +338,8 @@ def run_capture_order(venue_key: str = "east", wait_seconds: int = 600) -> int:
             print("\n[capture-order] 浏览器请求头（Cookie 值已脱敏）：", flush=True)
             print(json.dumps(browser_headers_sanitized, ensure_ascii=False, indent=2), flush=True)
 
-            print("\n[capture-order] 我方 confirm_order（ApiRushBooker 页面内 fetch）显式发送请求头：", flush=True)
+            print("\n[capture-order] 我方 confirm_order（extension/api.js 页面内 fetch）显式发送请求头：", flush=True)
             print(json.dumps(our_explicit_headers, ensure_ascii=False, indent=2), flush=True)
-            print(
-                f"[capture-order] ApiRushBooker 通过页面内 fetch(..., credentials: 'include') 提交，"
-                f"由 Chromium 自动附加 Cookie、Origin、Referer、User-Agent、Sec-Fetch-* 等浏览器头；"
-                f"仅在无 page 的 APIRequestContext 回退路径才会使用 Referer: {DEFAULT_REFERER} 与 Content-Type: application/json;charset=utf-8。",
-                flush=True,
-            )
 
             print("\n[capture-order] 浏览器有而我方显式头没有的字段：", flush=True)
             print(json.dumps(browser_only_headers, ensure_ascii=False, indent=2), flush=True)

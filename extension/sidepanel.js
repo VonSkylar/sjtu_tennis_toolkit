@@ -4,8 +4,28 @@ import {
   DEFAULT_SUBMIT_MODE, allowedCourts, rushTargetDate, chinaDate, chinaTime,
 } from "./rules.js";
 const $=id=>document.getElementById(id),monitor=$("monitor-form"),rush=$("rush-form");
-let mode="monitor",snapshot=null,initialized=false,saving=null,requestBusy=false,lastLogs="",lastSlots="";
+const isDesktop=new URLSearchParams(location.search).get("desktop")==="1";
+let mode="monitor",snapshot=null,initialized=false,saving=null,pendingSave=null,requestBusy=false,lastLogs="",lastSlots="";
 let useDefaultDates=true;
+function layoutDesktopColumns() {
+  const main=document.querySelector("main");
+  if(!main||main.querySelector(".desktop-col-left")) return;
+  const left=document.createElement("div");left.className="desktop-col-left";
+  const right=document.createElement("div");right.className="desktop-col-right";
+  for(const sel of [".mode-tabs","#error","#monitor-form","#rush-form",".actions",".utility"]) {
+    const el=main.querySelector(sel);if(el) left.append(el);
+  }
+  for(const sel of [".status-card","#alarm-banner",".results",".log-card"]) {
+    const el=main.querySelector(sel);if(el) right.append(el);
+  }
+  const footer=main.querySelector("footer");
+  if(footer) main.insertBefore(left,footer),main.insertBefore(right,footer);
+  else main.append(left,right);
+}
+if(isDesktop) {
+  document.body.classList.add("desktop-mode");
+  layoutDesktopColumns();
+}
 const f=(form,name)=>form.elements.namedItem(name);
 function error(text="") {$("error").textContent=text;$("error").hidden=!text;}
 async function send(type,extra={}) {
@@ -151,7 +171,9 @@ function render(state) {
   $("status-badge").textContent=cooldown?"冷却中":t?statusNames[t.status]||"运行中":"未开始";
   $("status-badge").className="badge"+(active&&!['manual','login'].includes(t.status)?" running":["unknown","limited","failed"].includes(t?.status)?" error":"");
   $("status-text").textContent=cooldown?`每日请求额度已用完，${chinaDate(state.cooldown)} ${chinaTime(state.cooldown).slice(0,5)} 后可再试`:t?.message||"设置条件后即可开始";
-  $("status-detail").textContent=active?`${t.mode==="monitor"?"监控":"抢场"}任务运行中 · 侧边栏可关闭`:"关闭侧边栏不会停止任务";
+  $("status-detail").textContent=active
+    ? `${t.mode==="monitor"?"监控":"抢场"}任务运行中 · ${isDesktop?"请保持浏览器打开":"侧边栏可关闭"}`
+    : (isDesktop?"本地桌面版 · 关闭浏览器将停止任务":"关闭侧边栏不会停止任务");
   $("start").textContent=mode==="monitor"?"开始监控":"开始抢场";$("start").disabled=active||cooldown||requestBusy;
   $("stop").disabled=!active||requestBusy;$("resume").hidden=!(active&&t.status==="manual");
   const alarming=Boolean(t?.alarming);
@@ -193,7 +215,11 @@ function changed(event) {
   if(!initialized) return;
   if(event?.target===f(monitor,"dateText")) useDefaultDates=false;
   clearTimeout(saving);const changedMode=mode,changedConfig=config();
-  saving=setTimeout(async()=>{try{const state=await send("SAVE_SETTINGS",{mode:changedMode,config:changedConfig});error();render(state);}catch(e){error(e.message);}},500);
+  pendingSave={mode:changedMode,config:changedConfig};
+  saving=setTimeout(async()=>{
+    pendingSave=null;
+    try{const state=await send("SAVE_SETTINGS",{mode:changedMode,config:changedConfig});error();render(state);}catch(e){error(e.message);}
+  },500);
 }
 for(const form of [monitor,rush]) {form.addEventListener("submit",e=>e.preventDefault());form.addEventListener("input",changed);form.addEventListener("change",changed);}
 f(rush,"venue").addEventListener("change",()=>updateCourts());f(rush,"scope").addEventListener("change",()=>updateCourts());
@@ -205,7 +231,7 @@ $("add-time").addEventListener("click",()=>{
   const next=rushTimes.find(time=>!used.has(time));
   if(next) {$("time-rows").append(timeRow(next));numberRows();changed();}
 });
-$("start").addEventListener("click",()=>{clearTimeout(saving);act("START",{mode,config:config()});});
+$("start").addEventListener("click",()=>{clearTimeout(saving);pendingSave=null;act("START",{mode,config:config()});});
 $("stop").addEventListener("click",()=>act("STOP"));$("resume").addEventListener("click",()=>act("RESUME"));$("stop-alarm").addEventListener("click",()=>act("STOP_ALARM"));$("stop-alarm-banner").addEventListener("click",()=>act("STOP_ALARM"));$("copy-logs").addEventListener("click",copyLogs);
 $("open-venue").addEventListener("click",()=>{
   const venue=mode==="rush"
@@ -213,6 +239,12 @@ $("open-venue").addEventListener("click",()=>{
     : (monitor.querySelector('[name="venue"]:checked')?.value||"huxiaoming");
   act("OPEN_VENUE",{venue});
 });
-$("reset").addEventListener("click",async()=>{clearTimeout(saving);const state=await act("RESET",{mode});if(state) {apply(state.settings);render(state);}});
+$("reset").addEventListener("click",async()=>{clearTimeout(saving);pendingSave=null;const state=await act("RESET",{mode});if(state) {apply(state.settings);render(state);}});
+window.addEventListener("pagehide",()=>{
+  if(!pendingSave) return;
+  const {mode:pendingMode,config:pendingConfig}=pendingSave;
+  pendingSave=null;
+  chrome.runtime.sendMessage({type:"SAVE_SETTINGS",mode:pendingMode,config:pendingConfig}).catch(()=>{});
+});
 chrome.runtime.onMessage.addListener(message=>{if(message.type==="STATE_CHANGED") refresh();});
 setInterval(tickClock,1000);setInterval(refresh,3000);refresh();

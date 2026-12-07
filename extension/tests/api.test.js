@@ -1,8 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { webcrypto, generateKeyPairSync, privateDecrypt, createDecipheriv, constants } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import "../booking-rules.js";
 import "../api.js";
 
@@ -63,7 +61,7 @@ test("aesGcmEncrypt 输出格式与解密还原一致", async () => {
   assert.equal(decrypted, plain);
 });
 
-test("buildSpaces、buildOrderPayload 与 classifyConfirmResponse 与 Python 版逐字一致", () => {
+test("buildSpaces、buildOrderPayload、classifyConfirmResponse 与 evaluateOrderDetail 符合协议规范", () => {
   const field = {
     fieldId: "ff686d7c-c846-4400-84ea-bae06ca9c5f4",
     fieldName: "场地6",
@@ -81,6 +79,29 @@ test("buildSpaces、buildOrderPayload 与 classifyConfirmResponse 与 Python 版
   const dateStr = "2026-12-06";
   const spaces = API.buildSpaces(field, 7);
   const jsPayload = JSON.stringify(API.buildOrderPayload("0c6edc93-87ac-41b0-9895-6b66fda93fe5", motion, dateStr, spaces));
+  const expectedPayload = JSON.stringify({
+    venTypeId: "19f69e5c-872f-4fbb-b9fe-70d6337c2d93",
+    venueId: "0c6edc93-87ac-41b0-9895-6b66fda93fe5",
+    fieldType: "网球",
+    returnUrl: "https://sports.sjtu.edu.cn/#/paymentResult/1",
+    scheduleDate: "2026-12-06",
+    week: "0",
+    spaces: [
+      {
+        count: 1,
+        sign: "SIGN_PLACEHOLDER",
+        venuePrice: "7",
+        status: 1,
+        scheduleTime: "07:00-08:00",
+        subSitename: "场地6",
+        subSiteId: "ff686d7c-c846-4400-84ea-bae06ca9c5f4",
+        tensity: "3",
+        venueNum: 1,
+      },
+    ],
+    tenSity: "非常紧张",
+  });
+  assert.equal(jsPayload, expectedPayload);
 
   const samples = [
     { code: 0, data: "ord-1" },
@@ -94,10 +115,21 @@ test("buildSpaces、buildOrderPayload 与 classifyConfirmResponse 与 Python 版
     { code: "", msg: "empty code" },
     { code: false, msg: "bool code" },
   ];
-  const jsClassified = samples.map(s => API.classifyConfirmResponse(s));
-  const jsServerErrors = samples.map(s => API.isServerError(s));
+  assert.deepEqual(
+    samples.map(s => API.classifyConfirmResponse(s)),
+    ["success", "captcha", "captcha", "profile", "rate", "taken_or_other", "unknown", "unknown", "unknown", "unknown"],
+  );
+  assert.deepEqual(
+    samples.map(s => API.isServerError(s)),
+    [false, false, false, false, true, true, false, false, false, false],
+  );
+
   const orderIdSamples = [" ord-1 ", 12345, "", "  ", null, true, false, [], {}];
-  const jsOrderIds = orderIdSamples.map(v => API.normalizeOrderId(v));
+  assert.deepEqual(
+    orderIdSamples.map(v => API.normalizeOrderId(v)),
+    ["ord-1", "12345", "", "", "", "", "", "", ""],
+  );
+
   const expectedOrder = {
     venueId: "venue-east",
     targetDate: "2026-12-10",
@@ -123,34 +155,22 @@ test("buildSpaces、buildOrderPayload 与 classifyConfirmResponse 与 Python 版
     { code: 500, data: validDetail },
     null,
   ];
-  const jsEvaluated = detailSamples.map(d => API.evaluateOrderDetail(d, expectedOrder));
-
-  const script = [
-    "import datetime as dt, json, sys",
-    "from sjtu_tennis_toolkit.api.payload import build_spaces, build_order_payload, classify_confirm_response, evaluate_order_detail, is_server_error, js_json, normalize_order_id",
-    "inp = json.loads(sys.stdin.read())",
-    "spaces = build_spaces(inp['field'], 7)",
-    "payload = build_order_payload('0c6edc93-87ac-41b0-9895-6b66fda93fe5', inp['motion'], dt.date.fromisoformat(inp['dateStr']), spaces)",
-    "classified = [classify_confirm_response(s) for s in inp['samples']]",
-    "server_errors = [is_server_error(s) for s in inp['samples']]",
-    "order_ids = [normalize_order_id(v) for v in inp['orderIdSamples']]",
-    "eo = inp['expectedOrder']",
-    "evaluated = [evaluate_order_detail(d, venue_id=eo['venueId'], target_date=eo['targetDate'], schedule_time=eo['scheduleTime'], field_name=eo['fieldName'], field_id=eo['fieldId']) for d in inp['detailSamples']]",
-    "print(json.dumps({'payload': js_json(payload), 'classified': classified, 'serverErrors': server_errors, 'orderIds': order_ids, 'evaluated': evaluated}, ensure_ascii=False))",
-  ].join("\n");
-
-  const out = spawnSync("python", ["-X", "utf8", "-c", script], {
-    cwd: fileURLToPath(new URL("../../", import.meta.url)),
-    input: JSON.stringify({ field, motion, dateStr, samples, orderIdSamples, expectedOrder, detailSamples }),
-    encoding: "utf8",
-  });
-  assert.equal(out.status, 0, out.stderr);
-  const expected = JSON.parse(out.stdout);
-  assert.equal(jsPayload, expected.payload);
-  assert.deepEqual(jsClassified, expected.classified);
-  assert.deepEqual(jsServerErrors, expected.serverErrors);
-  assert.deepEqual(jsOrderIds, expected.orderIds);
-  assert.deepEqual(jsEvaluated, expected.evaluated);
+  assert.deepEqual(
+    detailSamples.map(d => API.evaluateOrderDetail(d, expectedOrder)),
+    [
+      { status: "confirmed", verified: true, orderState: "1", reason: "" },
+      { status: "confirmed", verified: true, orderState: "1", reason: "" },
+      { status: "unpaid", verified: true, orderState: "0", reason: "" },
+      { status: "cancelled", verified: false, orderState: "2", reason: "订单已取消或支付超时" },
+      { status: "cancelled", verified: false, orderState: "23", reason: "订单已取消或支付超时" },
+      { status: "unknown_state", verified: false, orderState: "99", reason: "未知订单状态码：99" },
+      { status: "mismatch", verified: false, orderState: "1", reason: "场馆不一致" },
+      { status: "mismatch", verified: false, orderState: "1", reason: "日期、时段或场地不一致" },
+      { status: "mismatch", verified: false, orderState: "1", reason: "日期、时段或场地不一致" },
+      { status: "unverified", verified: false, orderState: "", reason: "订单详情返回格式异常" },
+      { status: "unverified", verified: false, orderState: "", reason: "订单详情返回格式异常" },
+    ],
+  );
 });
 
 test("confirmOrder 遇 HTTP 502 非 JSON 不误判为登录失效", async () => {

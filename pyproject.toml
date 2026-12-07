@@ -10,7 +10,6 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "playwright>=1.44,<2",
-    "cryptography>=42,<46",
 ]
 
 [project.scripts]
@@ -22,6 +21,3 @@ version = {attr = "sjtu_tennis_toolkit.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["sjtu_tennis_toolkit*"]
-
-[tool.setuptools.package-data]
-sjtu_tennis_toolkit = ["booking_rules.json"]

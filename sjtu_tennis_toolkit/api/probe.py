@@ -1,4 +1,4 @@
-"""Read-only API probe command (never submits ConfirmOrder)."""
+"""Read-only API probe command using the shared extension/api.js (never submits ConfirmOrder)."""
 
 from __future__ import annotations
 
@@ -8,30 +8,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sjtu_tennis_toolkit.api.client import SportsApiClient
-from sjtu_tennis_toolkit.api.crypto import (
-    generate_session_key,
-    js_json,
-    rsa_encrypt_b64,
+from sjtu_tennis_toolkit.runtime import (
+    USER_DATA_DIR,
+    load_booking_rules,
+    resolve_extension_dir,
+    venue_url,
 )
-from sjtu_tennis_toolkit.api.payload import (
-    build_order_payload,
-    build_spaces,
-    pick_motion_type,
-    slot_available,
-)
-from sjtu_tennis_toolkit.constants import BOOKING_RULES, CLOSE_HOUR, OPEN_HOUR, USER_DATA_DIR
-from sjtu_tennis_toolkit.exceptions import RequestRateLimited, RequestTooFrequent, SessionExpired
-from sjtu_tennis_toolkit.models import VENUES_BY_KEY
-
-_DEVICE_ID_JS = """() => {
-  let id = localStorage.getItem("venue-device-id");
-  if (!id) {
-    id = "d-" + Date.now().toString(36) + "-" + Math.random().toString(36).substr(2, 9);
-    localStorage.setItem("venue-device-id", id);
-  }
-  return id;
-}"""
 
 
 def _sanitize_user(user_data: Any) -> dict[str, Any]:
@@ -44,16 +26,29 @@ def _sanitize_user(user_data: Any) -> dict[str, Any]:
     }
 
 
+def _ensure_api_loaded(page: Any, ext_dir: Path) -> None:
+    loaded = page.evaluate("() => Boolean(globalThis.SJTU_API && globalThis.SJTU_BOOKING_RULES)")
+    if loaded:
+        return
+    page.add_script_tag(content=(ext_dir / "booking-rules.js").read_text(encoding="utf-8"))
+    page.add_script_tag(content=(ext_dir / "api.js").read_text(encoding="utf-8"))
+
+
 def run_api_probe(venue_key: str = "east", wait_login_seconds: int = 180) -> int:
-    """Open the persistent browser profile, query read-only APIs, and dump summary."""
+    """Open the persistent browser profile, query read-only APIs via SJTU_API, and dump summary."""
     from playwright.sync_api import sync_playwright
 
-    venue = VENUES_BY_KEY.get(venue_key)
-    if not venue:
+    ext_dir = resolve_extension_dir()
+    rules = load_booking_rules(ext_dir)
+    venues = rules.get("venues") or {}
+    if venue_key not in venues:
         raise ValueError(f"未知场馆：{venue_key}")
-    url_id = str(BOOKING_RULES["venues"][venue_key]["id"])
 
-    print(f"[api-probe] 启动只读探测：{venue.name} ({venue_key})", flush=True)
+    url_id = str(venues[venue_key]["id"])
+    venue_name = str(venues[venue_key]["name"])
+    target_url = venue_url(rules, venue_key)
+
+    print(f"[api-probe] 启动只读探测：{venue_name} ({venue_key})", flush=True)
     print("[api-probe] 本命令不会提交任何预约或 ConfirmOrder 请求。", flush=True)
 
     with sync_playwright() as playwright:
@@ -64,26 +59,36 @@ def run_api_probe(venue_key: str = "east", wait_login_seconds: int = 180) -> int
         )
         try:
             page = context.pages[0] if context.pages else context.new_page()
-            page.goto(venue.url, wait_until="domcontentloaded", timeout=20000)
+            page.goto(target_url, wait_until="domcontentloaded", timeout=20000)
 
             deadline = time.monotonic() + wait_login_seconds
             prompted = False
             clicked_campus_login = False
-            device_id = ""
-            client: SportsApiClient | None = None
-            user_resp: dict[str, Any] = {}
+            user_data: Any = None
 
             while time.monotonic() < deadline:
                 current_url = (page.url or "").lower()
                 if "sports.sjtu.edu.cn" in current_url and "/login" not in current_url:
                     try:
-                        device_id = str(page.evaluate(_DEVICE_ID_JS))
-                        client = SportsApiClient(context.request, device_id)
-                        user_resp = client.current_user()
-                        if user_resp.get("data"):
+                        _ensure_api_loaded(page, ext_dir)
+                        check = page.evaluate(
+                            """async () => {
+                              const ep = globalThis.SJTU_BOOKING_RULES.api.endpoints.currentUser;
+                              const resp = await fetch(ep, {
+                                credentials: "include",
+                                headers: { "X-Device-Id": globalThis.SJTU_API.getOrCreateDeviceId() },
+                              });
+                              const text = await resp.text();
+                              try {
+                                return JSON.parse(text);
+                              } catch {
+                                return null;
+                              }
+                            }"""
+                        )
+                        if isinstance(check, dict) and check.get("data"):
+                            user_data = check.get("data")
                             break
-                    except (SessionExpired, RequestTooFrequent):
-                        pass
                     except Exception:
                         pass
 
@@ -111,101 +116,149 @@ def run_api_probe(venue_key: str = "east", wait_login_seconds: int = 180) -> int
                 print("[api-probe] 等待登录超时，退出。", flush=True)
                 return 2
 
-            assert client is not None
             print("[api-probe] 已检测到登录会话。")
-
-            venue_resp = client.venue_info(url_id)
-            venue_data = venue_resp.get("data") or {}
-            venue_id = str(venue_data.get("venueId") or "")
-            motion_type = pick_motion_type(venue_data)
-            print(
-                f"[api-probe] venueId={venue_id}, motionType={motion_type.get('name')} "
-                f"(id={motion_type.get('id')}, tension={motion_type.get('tension')})"
-            )
+            _ensure_api_loaded(page, ext_dir)
 
             today = dt.date.today()
-            target_date = today + dt.timedelta(days=1)
-            dates_resp = client.date_list(url_id, str(motion_type["id"]), today)
-            date_entries = dates_resp.get("data") or []
-            date_list_items = [
-                {k: ("<redacted>" if k == "dateId" else v) for k, v in entry.items()}
-                for entry in date_entries
-                if isinstance(entry, dict)
-            ]
+            tomorrow = today + dt.timedelta(days=1)
+
+            probe_data = page.evaluate(
+                """async ({ urlId, todayStr, preferredDateStr }) => {
+                  const API = globalThis.SJTU_API;
+                  const RULES = globalThis.SJTU_BOOKING_RULES;
+                  const warm = await API.warmup(urlId);
+                  if (warm.kind !== "ready") {
+                    return { ok: false, kind: warm.kind, message: warm.message || "warmup 未就绪" };
+                  }
+
+                  const dateResp = await fetch(RULES.api.endpoints.dateList, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: {
+                      "Content-Type": "application/json;charset=utf-8",
+                      "X-Device-Id": API.getOrCreateDeviceId(),
+                    },
+                    body: JSON.stringify({ id: urlId, feildType: warm.motionType.id, date: todayStr }),
+                  });
+                  const dateJson = await dateResp.json();
+                  const entries = Array.isArray(dateJson?.data) ? dateJson.data : [];
+                  const dateListItems = entries
+                    .filter(item => item && typeof item === "object")
+                    .map(item => {
+                      const redacted = {};
+                      for (const [k, v] of Object.entries(item)) {
+                        redacted[k] = k === "dateId" ? "<redacted>" : v;
+                      }
+                      return redacted;
+                    });
+                  const chosen = entries.find(e => e && typeof e === "object" && e.date === preferredDateStr) || entries[0];
+                  if (!chosen || typeof chosen !== "object") {
+                    return { ok: false, kind: "empty_dates", raw: dateJson };
+                  }
+
+                  const probedDate = String(chosen.date);
+                  const dateId = String(chosen.dateId);
+                  const gridRes = await API.queryCandidates(
+                    warm.motionType.id,
+                    probedDate,
+                    warm.venueId,
+                    dateId,
+                    [],
+                    [],
+                  );
+                  if (gridRes.kind !== "ready") {
+                    return { ok: false, kind: gridRes.kind, message: gridRes.message || "queryCandidates 失败" };
+                  }
+
+                  const fields = gridRes.fields || [];
+                  let firstFieldKeys = [];
+                  let firstPriceKeys = [];
+                  const availableSlots = [];
+                  const fieldSummaries = [];
+                  let samplePayload = null;
+                  let sampleHeaderLengths = null;
+
+                  for (const field of fields) {
+                    if (!field || typeof field !== "object") continue;
+                    if (!firstFieldKeys.length) firstFieldKeys = Object.keys(field).sort();
+                    const priceList = Array.isArray(field.priceList) ? field.priceList : [];
+                    if (!firstPriceKeys.length && priceList[0] && typeof priceList[0] === "object") {
+                      firstPriceKeys = Object.keys(priceList[0]).sort();
+                    }
+                    const openHours = [];
+                    for (let hour = RULES.openHour; hour < RULES.closeHour; hour++) {
+                      if (API.slotAvailable(field, hour)) {
+                        const hh = `${String(hour).padStart(2, "0")}:00`;
+                        openHours.push(hh);
+                        availableSlots.push({ fieldName: field.fieldName, hour: hh });
+                        if (!samplePayload) {
+                          const spaces = API.buildSpaces(field, hour);
+                          samplePayload = API.buildOrderPayload(warm.venueId, warm.motionType, probedDate, spaces);
+                          const key = API.generateSessionKey();
+                          const tim = String(Date.now());
+                          const plainBytes = new TextEncoder().encode(JSON.stringify(samplePayload));
+                          sampleHeaderLengths = {
+                            sid_b64_len: API.rsaEncryptB64(key).length,
+                            tim_b64_len: API.rsaEncryptB64(tim).length,
+                            plaintext_len: plainBytes.length,
+                          };
+                        }
+                      }
+                    }
+                    fieldSummaries.push({ fieldName: field.fieldName, openHours });
+                  }
+
+                  return {
+                    ok: true,
+                    venueId: warm.venueId,
+                    motionType: warm.motionType,
+                    clockOffsetSeconds: warm.clockOffsetSeconds,
+                    dateIdLen: dateId.length,
+                    dateListCount: entries.length,
+                    dateListItems,
+                    probedDate,
+                    fieldCount: fields.length,
+                    fieldKeys: firstFieldKeys,
+                    priceListItemKeys: firstPriceKeys,
+                    fieldSummaries,
+                    availableSlots,
+                    samplePayload,
+                    sampleHeaderLengths,
+                  };
+                }""",
+                {
+                    "urlId": url_id,
+                    "todayStr": today.isoformat(),
+                    "preferredDateStr": tomorrow.isoformat(),
+                },
+            )
+
+            if not probe_data.get("ok"):
+                kind = probe_data.get("kind")
+                msg = probe_data.get("message") or probe_data.get("raw") or kind
+                if kind == "daily_limit":
+                    print(f"[api-probe] 触发学校限流：{msg}")
+                    return 3
+                print(f"[api-probe] 探测未成功：{msg}")
+                return 1
+
+            motion_type = probe_data["motionType"]
+            print(
+                f"[api-probe] venueId={probe_data['venueId']}, motionType={motion_type.get('name')} "
+                f"(id={motion_type.get('id')}, tension={motion_type.get('tension')})"
+            )
             print("[api-probe] date_list 全部条目（dateId 已脱敏）：", flush=True)
-            print(json.dumps(date_list_items, ensure_ascii=False, indent=2), flush=True)
-            chosen_entry = next(
-                (
-                    entry
-                    for entry in date_entries
-                    if isinstance(entry, dict) and entry.get("date") == target_date.isoformat()
-                ),
-                date_entries[0] if date_entries else None,
+            print(json.dumps(probe_data["dateListItems"], ensure_ascii=False, indent=2), flush=True)
+            print(
+                f"[api-probe] 查询日期={probe_data['probedDate']} (dateId 已获取，长度={probe_data['dateIdLen']})"
             )
-            if not isinstance(chosen_entry, dict):
-                print(f"[api-probe] date_list 返回空：{dates_resp}")
-                return 1
 
-            probed_date = dt.date.fromisoformat(str(chosen_entry["date"]))
-            date_id = str(chosen_entry["dateId"])
-            print(f"[api-probe] 查询日期={probed_date.isoformat()} (dateId 已获取，长度={len(date_id)})")
+            for item in probe_data["fieldSummaries"]:
+                summary = ", ".join(item["openHours"]) if item["openHours"] else "无空位"
+                print(f"  - {item['fieldName']}: {summary}")
 
-            situation_resp = client.field_situation(
-                motion_type_id=str(motion_type["id"]),
-                target_date=probed_date,
-                venue_id=venue_id,
-                date_id=date_id,
-            )
-            fields = situation_resp.get("data") or []
-            if situation_resp.get("code") not in (0, "0") or not isinstance(fields, list):
-                print(f"[api-probe] field_situation 返回异常：{situation_resp}")
-                return 1
-
-            available_slots: list[dict[str, Any]] = []
-            sample_payload: dict[str, Any] | None = None
-            sample_header_lengths: dict[str, int] | None = None
-            first_field_keys: list[str] = []
-            first_price_keys: list[str] = []
-
-            for field in fields:
-                if not isinstance(field, dict):
-                    continue
-                if not first_field_keys:
-                    first_field_keys = sorted(field.keys())
-                price_list = field.get("priceList") or []
-                if not first_price_keys and price_list and isinstance(price_list[0], dict):
-                    first_price_keys = sorted(price_list[0].keys())
-
-                open_hours: list[str] = []
-                for hour in range(OPEN_HOUR, CLOSE_HOUR):
-                    if slot_available(field, hour):
-                        open_hours.append(f"{hour:02d}:00")
-                        available_slots.append(
-                            {
-                                "fieldName": field.get("fieldName"),
-                                "hour": f"{hour:02d}:00",
-                            }
-                        )
-                        if sample_payload is None:
-                            spaces = build_spaces(field, hour)
-                            sample_payload = build_order_payload(
-                                venue_id,
-                                motion_type,
-                                probed_date,
-                                spaces,
-                            )
-                            key = generate_session_key()
-                            tim = str(int(time.time() * 1000))
-                            sample_header_lengths = {
-                                "sid_b64_len": len(rsa_encrypt_b64(key)),
-                                "tim_b64_len": len(rsa_encrypt_b64(tim)),
-                                "plaintext_len": len(js_json(sample_payload).encode("utf-8")),
-                            }
-
-                field_name = field.get("fieldName")
-                summary = ", ".join(open_hours) if open_hours else "无空位"
-                print(f"  - {field_name}: {summary}")
-
+            sample_payload = probe_data["samplePayload"]
+            sample_header_lengths = probe_data["sampleHeaderLengths"]
             if sample_payload is not None and sample_header_lengths is not None:
                 print("[api-probe] 首个可用格子的 ConfirmOrder 明文载荷（未发送）：")
                 print(json.dumps(sample_payload, ensure_ascii=False, indent=2))
@@ -219,25 +272,24 @@ def run_api_probe(venue_key: str = "east", wait_login_seconds: int = 180) -> int
             sanitized = {
                 "probed_at": dt.datetime.now().isoformat(timespec="seconds"),
                 "venue_key": venue_key,
-                "venue_name": venue.name,
-                "user": _sanitize_user(user_resp.get("data")),
-                "clock_offset_seconds": client.last_clock_offset_seconds,
-                "venue_id": venue_id,
+                "venue_name": venue_name,
+                "user": _sanitize_user(user_data),
+                "clock_offset_seconds": probe_data["clockOffsetSeconds"],
+                "venue_id": probe_data["venueId"],
                 "motion_type": {
                     "id": motion_type.get("id"),
                     "name": motion_type.get("name"),
                     "tension": motion_type.get("tension"),
-                    "writeOffType": motion_type.get("writeOffType"),
                 },
-                "date_list_count": len(date_entries),
-                "date_list_items": date_list_items,
-                "probed_date": probed_date.isoformat(),
+                "date_list_count": probe_data["dateListCount"],
+                "date_list_items": probe_data["dateListItems"],
+                "probed_date": probe_data["probedDate"],
                 "date_id": "<redacted>",
-                "field_count": len(fields),
-                "field_keys": first_field_keys,
-                "price_list_item_keys": first_price_keys,
-                "available_count": len(available_slots),
-                "available_slots": available_slots,
+                "field_count": probe_data["fieldCount"],
+                "field_keys": probe_data["fieldKeys"],
+                "price_list_item_keys": probe_data["priceListItemKeys"],
+                "available_count": len(probe_data["availableSlots"]),
+                "available_slots": probe_data["availableSlots"],
                 "sample_order_payload": sample_payload,
                 "sample_header_lengths": sample_header_lengths,
             }
@@ -247,8 +299,5 @@ def run_api_probe(venue_key: str = "east", wait_login_seconds: int = 180) -> int
             )
             print(f"[api-probe] 脱敏结果已保存至：{out_path}")
             return 0
-        except RequestRateLimited as exc:
-            print(f"[api-probe] 触发学校限流：{exc}")
-            return 3
         finally:
             context.close()

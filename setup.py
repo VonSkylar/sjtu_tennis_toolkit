@@ -1,4 +1,4 @@
-"""Setuptools build hook bundling extension UI assets into standalone wheels."""
+"""Setuptools build hook bundling the shared extension runtime into standalone wheels."""
 
 from __future__ import annotations
 
@@ -9,25 +9,34 @@ from setuptools import setup
 from setuptools.command.build_py import build_py
 
 ROOT = Path(__file__).resolve().parent
-FRONTEND_FILES = (
+EXTENSION_RUNTIME_FILES = (
+    "manifest.json",
+    "background.js",
+    "controller.js",
+    "booking-rules.js",
+    "rules.js",
+    "route.js",
+    "probes.js",
+    "api.js",
+    "content.js",
     "sidepanel.html",
     "sidepanel.css",
     "sidepanel.js",
-    "rules.js",
-    "booking-rules.js",
-    "route.js",
+    "offscreen.html",
+    "offscreen.js",
     "icons/icon16.png",
     "icons/icon48.png",
     "icons/icon128.png",
+    "sounds/alert.wav",
 )
 
 
-class BuildPyWithDesktopAssets(build_py):
+class BuildPyWithExtensionBundle(build_py):
     def run(self) -> None:
         super().run()
         src_root = ROOT / "extension"
-        dest_root = Path(self.build_lib) / "sjtu_tennis_toolkit" / "gui" / "assets"
-        for rel in FRONTEND_FILES:
+        dest_root = Path(self.build_lib) / "sjtu_tennis_toolkit" / "extension_bundle"
+        for rel in EXTENSION_RUNTIME_FILES:
             src = src_root / rel
             if src.is_file():
                 dst = dest_root / rel
@@ -35,4 +44,4 @@ class BuildPyWithDesktopAssets(build_py):
                 shutil.copy2(src, dst)
 
 
-setup(cmdclass={"build_py": BuildPyWithDesktopAssets})
+setup(cmdclass={"build_py": BuildPyWithExtensionBundle})

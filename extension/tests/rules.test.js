@@ -1,7 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {spawnSync} from "node:child_process";
-import {fileURLToPath} from "node:url";
 import {chinaDate,chinaTime,addDays,parseDates,defaultDateText,allowedCourts,courtOrder,parseTimeRange,validateConfig,RUSH_DEFAULTS,monitorDefaults,cooldownUntil,autoOrderCandidate,slotKey,isVenueUrl,VENUES,SCHOOL} from "../rules.js";
 const at=s=>Date.parse(s+"+08:00");
 test("预约页按路由和场馆 ID 判断，首页推荐文字或查询参数不能代替",()=>{
@@ -22,12 +20,16 @@ test("日期列表去重保留输入顺序、范围与边界校验",()=>{
   assert.throws(()=>parseDates("2026-11-01~2026-11-08,2026-11-10"),/最多监控 8 天/);
   for(const input of ["","2026-02-30","2026-11-14~2026-11-01"]) assert.throws(()=>parseDates(input));
 });
-test("默认日期范围与 Python 原行为逐项一致",()=>{
-  const cases=["2026-10-31T00:01:00","2026-10-31T11:59:59","2026-10-31T12:00:00","2026-10-31T20:59:59","2026-10-31T21:00:00","2026-12-31T23:59:59"];
-  const script="import json,sys,datetime as d\nfrom sjtu_tennis_toolkit.config import default_date_range_text,parse_dates,rush_allowed_courts,rush_court_attempt_order\na=json.loads(sys.stdin.read())\nprint(json.dumps([default_date_range_text(d.datetime.fromisoformat(x)) for x in a]))";
-  const out=spawnSync("python",["-X","utf8","-c",script],{cwd:fileURLToPath(new URL("../../",import.meta.url)),input:JSON.stringify(cases),encoding:"utf8"});
-  assert.equal(out.status,0,out.stderr);const expected=JSON.parse(out.stdout);
-  assert.deepEqual(cases.map(s=>defaultDateText(at(s))),expected);
+test("默认日期范围按北京时间 12 点和 21 点边界滚动计算",()=>{
+  const cases=[
+    ["2026-10-31T00:01:00","2026-10-31~2026-11-06"],
+    ["2026-10-31T11:59:59","2026-10-31~2026-11-06"],
+    ["2026-10-31T12:00:00","2026-10-31~2026-11-07"],
+    ["2026-10-31T20:59:59","2026-10-31~2026-11-07"],
+    ["2026-10-31T21:00:00","2026-11-01~2026-11-07"],
+    ["2026-12-31T23:59:59","2027-01-01~2027-01-07"],
+  ];
+  for(const [iso,expected] of cases) assert.equal(defaultDateText(at(iso)),expected);
 });
 test("场地范围与场地优先级",()=>{
   assert.deepEqual(allowedCourts("huxiaoming","indoor"),[6,7]);assert.deepEqual(allowedCourts("huxiaoming","outdoor"),[1,2,3,4,5,8]);

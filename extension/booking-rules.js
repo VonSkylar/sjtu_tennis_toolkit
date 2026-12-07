@@ -1,4 +1,4 @@
-// Generated from sjtu_tennis_toolkit/booking_rules.json by tools/package.py.
+// Single source of truth for venue definitions, defaults, rate-limit rules, and API protocol.
 globalThis.SJTU_BOOKING_RULES = {
   "schoolOrigin": "https://sports.sjtu.edu.cn",
   "venues": {
