@@ -112,13 +112,18 @@ function updateCourts(preferred=f(rush,"court").value) {
   if(venue==="east") scope.value="all";
   const courts=allowedCourts(venue,scope.value),select=f(rush,"court");select.replaceChildren(...courts.map(n=>{const o=document.createElement("option");o.value=n;o.textContent=`场地 ${n}`;return o;}));select.value=courts.includes(Number(preferred))?preferred:courts[0];
 }
-function apply(settings) {
-  const m=settings.monitor,r=settings.rush;
-  useDefaultDates=m.useDefaultDates;
-  for(const input of monitor.querySelectorAll('[name="venue"]')) input.checked=m.venues.includes(input.value);
-  for(const name of ["scope","dateText","start","end","interval"]) f(monitor,name).value=m[name];f(monitor,"autoOrder").checked=m.autoOrder;
-  for(const name of ["venue","scope","releaseTime"]) f(rush,name).value=r[name];f(rush,"submitMode").value=r.submitMode||DEFAULT_SUBMIT_MODE;updateCourts(r.court);
-  $("time-rows").replaceChildren(...r.times.map(timeRow));numberRows();
+function apply(settings,targetMode=null) {
+  if(!targetMode||targetMode==="monitor") {
+    const m=settings.monitor;
+    useDefaultDates=m.useDefaultDates;
+    for(const input of monitor.querySelectorAll('[name="venue"]')) input.checked=m.venues.includes(input.value);
+    for(const name of ["scope","dateText","start","end","interval"]) f(monitor,name).value=m[name];f(monitor,"autoOrder").checked=m.autoOrder;
+  }
+  if(!targetMode||targetMode==="rush") {
+    const r=settings.rush;
+    for(const name of ["venue","scope","releaseTime"]) f(rush,name).value=r[name];f(rush,"submitMode").value=r.submitMode||DEFAULT_SUBMIT_MODE;updateCourts(r.court);
+    $("time-rows").replaceChildren(...r.times.map(timeRow));numberRows();
+  }
 }
 function config(targetMode=mode) {
   if(targetMode==="monitor") return {venues:[...monitor.querySelectorAll('[name="venue"]:checked')].map(el=>el.value),scope:f(monitor,"scope").value,dateText:f(monitor,"dateText").value,useDefaultDates,start:Number(f(monitor,"start").value),end:Number(f(monitor,"end").value),interval:Number(f(monitor,"interval").value),autoOrder:f(monitor,"autoOrder").checked};
@@ -254,7 +259,7 @@ $("open-venue").addEventListener("click",()=>{
     : (monitor.querySelector('[name="venue"]:checked')?.value||"huxiaoming");
   act("OPEN_VENUE",{venue});
 });
-$("reset").addEventListener("click",async()=>{clearPendingSave(mode);const state=await act("RESET",{mode});if(state) {apply(state.settings);render(state);}});
+$("reset").addEventListener("click",async()=>{const resetMode=mode;clearPendingSave(resetMode);const state=await act("RESET",{mode:resetMode});if(state) {apply(state.settings,resetMode);render(state);}});
 window.addEventListener("pagehide",()=>{for(const m of ["monitor","rush"]) flushPendingSave(m);});
 chrome.runtime.onMessage.addListener(message=>{if(message.type==="STATE_CHANGED") refresh();});
 setInterval(tickClock,1000);setInterval(refresh,3000);refresh();

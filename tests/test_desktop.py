@@ -165,6 +165,34 @@ class RuntimeTest(unittest.TestCase):
             self.assertEqual(mon["interval"], 25)
             self.assertEqual(mon["dateText"], "2026-12-07~2026-12-14")
 
+    def test_setup_clean_helper_only_cleans_inside_build_base(self) -> None:
+        import setup as root_setup
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source_pkg = root / "sjtu_tennis_toolkit"
+            source_pkg.mkdir()
+            (source_pkg / "sentinel.py").write_text("# keep\n", encoding="utf-8")
+
+            outside_dir = root / "outside"
+            (outside_dir / "sjtu_tennis_toolkit").mkdir(parents=True)
+            (outside_dir / "sjtu_tennis_toolkit" / "keep.py").write_text("# keep\n", encoding="utf-8")
+
+            build_base = root / "build"
+            build_lib = build_base / "lib"
+            (build_lib / "sjtu_tennis_toolkit").mkdir(parents=True)
+            (build_lib / "sjtu_tennis_toolkit" / "stale.py").write_text("# stale\n", encoding="utf-8")
+
+            # Must refuse to delete source tree or directories outside build_base
+            self.assertFalse(root_setup._safe_clean_build_pkg_dir(root, build_base, repo_root=root))
+            self.assertTrue((source_pkg / "sentinel.py").is_file())
+            self.assertFalse(root_setup._safe_clean_build_pkg_dir(outside_dir, build_base, repo_root=root))
+            self.assertTrue((outside_dir / "sjtu_tennis_toolkit" / "keep.py").is_file())
+
+            # Must clean stale package dir when build_lib is inside build_base
+            self.assertTrue(root_setup._safe_clean_build_pkg_dir(build_lib, build_base, repo_root=root))
+            self.assertFalse((build_lib / "sjtu_tennis_toolkit").exists())
+
 
 class DesktopLauncherTest(unittest.TestCase):
     def test_build_chromium_launch_args_and_desktop_url(self) -> None:
@@ -297,8 +325,22 @@ class DesktopLauncherTest(unittest.TestCase):
                 self.assertGreater(rush_layout["startHeight"], 0)
                 self.assertGreater(rush_layout["openHeight"], 0)
 
+                # Edit monitor, switch to rush within 500ms debounce, reset rush, and verify monitor stays intact
+                page.click("#mode-monitor")
+                page.fill("#monitor-form [name=interval]", "55")
+                page.click("#mode-rush")
+                page.wait_for_function("() => !document.getElementById('rush-form').hidden")
+                page.click("#reset")
+                page.wait_for_function("() => document.querySelector('#rush-form [name=court]').value === '4'")
+                self.assertEqual(page.input_value("#monitor-form [name=interval]"), "55")
+                page.wait_for_timeout(700)
+                after_reset_resp = page.evaluate("() => chrome.runtime.sendMessage({ type: 'GET_STATE' })")
+                self.assertEqual(after_reset_resp["data"]["settings"]["monitor"]["interval"], 55)
+                self.assertEqual(after_reset_resp["data"]["settings"]["rush"]["venue"], "east")
+                self.assertEqual(after_reset_resp["data"]["settings"]["rush"]["court"], 4)
+
                 # Verify that migrating a second time is a no-op
-                state_before = re.sub(r"\s+", "", json.dumps(both_resp["data"]["settings"]))
+                state_before = re.sub(r"\s+", "", json.dumps(after_reset_resp["data"]["settings"]))
                 active_worker = context.service_workers[0]
                 self.assertFalse(
                     desktop._seed_legacy_state(
