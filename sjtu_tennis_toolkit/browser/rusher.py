@@ -456,6 +456,7 @@ class RushBooker(VenueMonitor):
                 hour=f"{time_slot.start_hour:02d}:00",
             )
 
+            submitted = False
             try:
                 self._clear_transient_notices(page)
                 self.events.put(("log", f"尝试下单：{slot.venue} {slot.date.isoformat()} {slot.hour} {slot.court}"))
@@ -476,6 +477,7 @@ class RushBooker(VenueMonitor):
 
                 failure = self._failure_notice_text(page)
                 if failure:
+                    self._clear_selected_slot(page, slot)
                     self.events.put(("log", f"{slot.court} 已不可用：{failure}"))
                     continue
 
@@ -483,6 +485,7 @@ class RushBooker(VenueMonitor):
                 page.wait_for_timeout(180)
                 failure = self._failure_notice_text(page)
                 if failure:
+                    self._clear_selected_slot(page, slot)
                     self.events.put(("log", f"{slot.court} 下单前已失败：{failure}"))
                     continue
 
@@ -491,6 +494,7 @@ class RushBooker(VenueMonitor):
                     self._stop_automatically()
                     return None
 
+                submitted = True
                 self._click_visible_text_button(page, "提交订单", timeout=2000)
                 result_kind, result_text = self._wait_for_order_result(page)
                 if result_kind == "success":
@@ -500,6 +504,7 @@ class RushBooker(VenueMonitor):
                     )
                     return slot
                 if result_kind == "failure":
+                    self._clear_selected_slot(page, slot)
                     self.events.put(("log", f"{slot.court} 提交失败：{result_text}"))
                     continue
 
@@ -510,6 +515,12 @@ class RushBooker(VenueMonitor):
                 if self._is_page_closed_error(exc):
                     self.events.put(("log", "浏览器页面已关闭，抢场停止。"))
                     self._stop_automatically(keep_browser_open=False)
+                    return None
+                if submitted:
+                    self.events.put(
+                        ("log", f"{slot.court} 提交后读取结果异常（{exc}）。停止自动操作以避免重复下单，请到浏览器核对订单。")
+                    )
+                    self._stop_automatically()
                     return None
                 self.events.put(("log", f"{slot.court} 未抢到，继续尝试下一个场地：{exc}"))
 

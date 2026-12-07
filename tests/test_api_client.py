@@ -91,6 +91,23 @@ class ApiClientTest(unittest.TestCase):
         with self.assertRaises(SessionExpired):
             client.current_user()
 
+    def test_confirm_order_200_non_json_raises_runtime_error_not_session_expired(self) -> None:
+        for body in ("", "<html>gateway</html>"):
+            with self.subTest(body=body):
+                mock_response = Mock()
+                mock_response.status = 200
+                mock_response.url = "https://sports.sjtu.edu.cn/venue/personal/ConfirmOrder"
+                mock_response.headers = {}
+                mock_response.text.return_value = body
+
+                mock_request = Mock()
+                mock_request.post.return_value = mock_response
+                client = SportsApiClient(mock_request, "d-test-device")
+
+                with self.assertRaises(RuntimeError) as ctx:
+                    client.confirm_order({"venTypeId": "vt-1", "spaces": []})
+                self.assertNotIsInstance(ctx.exception, SessionExpired)
+
 
 if __name__ == "__main__":
     unittest.main()

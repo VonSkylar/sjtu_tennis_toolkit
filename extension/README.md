@@ -87,7 +87,8 @@ Windows 上的自动化结果和截图位于仓库的 `build/extension-validatio
 在仓库根目录运行：
 
 ```text
-node --test extension/tests/rules.test.js extension/tests/api.test.js extension/tests/controller.test.js extension/tests/package.test.js
+python -X utf8 tests/run_all.py
+node --test extension/tests/*.test.js
 python -X utf8 extension/tests/browser_smoke.py
 python -m pytest -q
 python -X utf8 extension/tools/package.py --sync-all

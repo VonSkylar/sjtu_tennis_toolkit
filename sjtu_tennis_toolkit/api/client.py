@@ -136,6 +136,7 @@ class SportsApiClient:
         response: Any,
         *,
         raise_on_frequent: bool = True,
+        raise_runtime_on_non_json: bool = False,
     ) -> dict[str, Any]:
         self._record_server_clock(response)
         final_url = str(getattr(response, "url", "") or "").lower()
@@ -150,7 +151,7 @@ class SportsApiClient:
         try:
             payload = json.loads(text)
         except ValueError as exc:
-            if status >= 500 or status == 0:
+            if raise_runtime_on_non_json or status >= 500 or status == 0:
                 raise RuntimeError(f"接口返回非 JSON 响应（HTTP {status}），服务端异常。") from exc
             raise SessionExpired(f"接口返回非 JSON 响应（HTTP {status}），可能登录态已失效。") from exc
 
@@ -186,6 +187,7 @@ class SportsApiClient:
         *,
         headers: dict[str, str] | None = None,
         raise_on_frequent: bool = True,
+        raise_runtime_on_non_json: bool = False,
     ) -> dict[str, Any]:
         req_headers = self._base_headers({"Content-Type": "application/json;charset=utf-8"})
         if headers:
@@ -199,7 +201,11 @@ class SportsApiClient:
             data=data,
             timeout=self.timeout_ms,
         )
-        return self._parse_json_response(response, raise_on_frequent=raise_on_frequent)
+        return self._parse_json_response(
+            response,
+            raise_on_frequent=raise_on_frequent,
+            raise_runtime_on_non_json=raise_runtime_on_non_json,
+        )
 
     def _post_form(self, path: str, form_data: dict[str, Any]) -> dict[str, Any]:
         response = self._request.post(
@@ -279,13 +285,18 @@ class SportsApiClient:
                 text_body=str(fetch_result.get("text") or ""),
                 headers=dict(fetch_result.get("headers") or {}),
             )
-            raw = self._parse_json_response(response, raise_on_frequent=False)
+            raw = self._parse_json_response(
+                response,
+                raise_on_frequent=False,
+                raise_runtime_on_non_json=True,
+            )
         else:
             raw = self._post_json(
                 _ENDPOINTS["confirmOrder"],
                 encrypted_body,
                 headers={"sid": sid, "tim": tim},
                 raise_on_frequent=False,
+                raise_runtime_on_non_json=True,
             )
 
         return OrderResult(

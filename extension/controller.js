@@ -81,12 +81,14 @@ export class Controller {
     await this.init();const config=validateConfig(mode,raw,this.now());
     if(this.task?.active&&this.task.mode===mode&&mode==="rush") throw Error("抢场运行中不能修改配置，请先停止");
     if(this.task?.active&&this.task.mode===mode&&this.task.attempt) throw Error("正在处理订单，待结果明确后再修改条件");
+    const t=this.task?.active&&mode==="monitor"&&this.task.mode===mode?this.task:null;
+    if(t) {t.config=config;t.revision++;t.cursor={};this.resetRound(t);t.phase="monitor";}
     const settings=clone(raw);
     if(mode==="monitor") settings.useDefaultDates=raw.useDefaultDates===true;
     this.settings[mode]=settings;await this.api.storage.local.set({settings:this.settings});
-    if(this.task?.active&&mode==="monitor"&&this.task.mode===mode) {
-      const t=this.task;t.config=config;t.revision++;t.cursor={};this.resetRound(t);t.phase="monitor";
-      await this.stopAlarm();this.log(t,"监控条件已更新，立即重新检查");t.nextAt=this.now();await this.persist(t);this.schedule(t.nextAt);
+    if(t&&this.alive(t)) {
+      await this.stopAlarm();
+      if(this.alive(t)) {this.log(t,"监控条件已更新，立即重新检查");t.nextAt=this.now();await this.persist(t);this.schedule(t.nextAt);}
     }
     this.broadcast();return config;
   }
@@ -141,16 +143,15 @@ export class Controller {
     const t=this.task;if(t?.active&&Object.values(t.tabs).includes(sender.tab?.id)&&t.status!=="manual") {
       // React to post-login / SPA routing immediately, but never shorten a
       // mandatory cooldown or redirect a potentially submitted order's result.
-      if(t.phase!=="recover"&&t.attempt?.stage!=="result"&&t.attempt?.stage!=="api_result") {t.routeDirty=true;t.nextAt=this.now();await this.persist(t);}
+      if(t.phase!=="recover"&&t.attempt?.stage!=="result"&&t.attempt?.stage!=="api_result"&&t.attempt?.stage!=="api_verify") {t.routeDirty=true;t.nextAt=this.now();await this.persist(t);}
       this.schedule(t.nextAt||this.now());
     }
   }
   async authorize(m,sender) {
     await this.init();const t=this.task,p=t?.pending;
-    const validStage=t?.attempt?.stage==="result"||t?.attempt?.stage==="api_result";
-    const validAction=p?.action==="submit"||p?.action==="api_submit";
-    if(!t?.active||t.id!==m.runId||!t.attempt||!validStage||t.autoHalted||taskExpired(t,this.now())||sender.frameId!==0||p?.tabId!==sender.tab?.id||p.commandId!==m.commandId||p.documentId!==m.documentId||!validAction||p.authorized) return {ok:false};
-    p.authorized=true;await this.persist(t);return {ok:this.alive(t)};
+    const canAuthorize=()=>this.alive(t)&&t.id===m.runId&&Boolean(t.attempt)&&(t.attempt.stage==="result"||t.attempt.stage==="api_result")&&!t.autoHalted&&!(t.mode==="monitor"&&!t.config?.autoOrder)&&!taskExpired(t,this.now())&&sender.frameId===0&&t.pending===p&&p?.tabId===sender.tab?.id&&p.commandId===m.commandId&&p.documentId===m.documentId&&(p.action==="submit"||p.action==="api_submit");
+    if(!canAuthorize()||p.authorized) return {ok:false};
+    p.authorized=true;await this.persist(t);return {ok:canAuthorize()};
   }
   async agentWait(m,sender) {
     await this.init();const t=this.task;
@@ -161,7 +162,7 @@ export class Controller {
   }
   async resume() {
     await this.init();const t=this.task;if(!t?.active) throw Error("没有运行中的任务");
-    if(taskExpired(t,this.now())&&t.attempt?.stage!=="result") {await this.finish(t,"expired","抢场窗口已结束");return this.snapshot();}
+    if(taskExpired(t,this.now())&&t.attempt?.stage!=="result"&&t.attempt?.stage!=="api_verify") {await this.finish(t,"expired","抢场窗口已结束");return this.snapshot();}
     t.status="running";t.message="重新检查学校页面";t.nextAt=this.now();await this.persist(t);this.schedule(t.nextAt);return this.snapshot();
   }
   async openVenue(key="huxiaoming") {
@@ -271,7 +272,7 @@ export class Controller {
     if(t.nextAt>this.now()) {this.schedule(t.nextAt);return;}
     this.busy=true;
     try {
-      const inResult=t.attempt?.stage==="result"||t.attempt?.stage==="api_result";
+      const inResult=t.attempt?.stage==="result"||t.attempt?.stage==="api_result"||t.attempt?.stage==="api_verify";
       if(taskExpired(t,this.now())&&!inResult) {await this.finish(t,"expired","抢场窗口已结束");return;}
       if(t.status==="manual") {
         if(taskExpired(t,this.now())&&inResult) {await this.unknown(t,"验证未完成且抢场窗口已结束，请核对学校订单");return;}
@@ -285,18 +286,20 @@ export class Controller {
       if(t.phase==="prepare") await this.prepare(t);
       else if(t.phase==="recover") {const {key,phase}=t.recover;this.check(t);await this.api.tabs.reload(t.tabs[key]);this.check(t);t.phase=phase;t.nextAt=this.now()+400;}
       else if(t.phase==="attempt") await this.orderStep(t);
+      else if(t.attempt?.stage==="api_verify") await this.apiVerifyStep(t);
       else if(t.attempt?.stage==="api_result") await this.unknown(t,"接口提交期间后台重启，请核对学校订单");
       else if(t.mode==="monitor") await this.monitorStep(t);
       else await this.rushStep(t);
     }catch(error) {
       if(this.alive(t)&&error.message!=="CANCELLED") {
-        if(t.attempt?.stage==="result"||t.attempt?.stage==="api_result") await this.unknown(t,"提交期间页面连接中断，请核对学校订单");
+        if(t.attempt?.stage==="api_verify") await this.unknown(t,`订单号 ${t.attempt.orderId} 核实期间页面连接中断，请核对学校订单`);
+        else if(t.attempt?.stage==="result"||t.attempt?.stage==="api_result") await this.unknown(t,"提交期间页面连接中断，请核对学校订单");
         else {this.log(t,`本步未完成：${error.message}`);t.message=error.message;t.nextAt=this.now()+1000;}
       }
     }finally {
       this.busy=false;
       if(this.task===t) {
-        const inResult=t.attempt?.stage==="result"||t.attempt?.stage==="api_result";
+        const inResult=t.attempt?.stage==="result"||t.attempt?.stage==="api_result"||t.attempt?.stage==="api_verify";
         if(t.routeDirty&&t.phase!=="recover"&&t.status!=="manual"&&!inResult&&t.nextAt>this.now()+1500) t.nextAt=this.now();
         await this.persist(t);
       }
@@ -327,13 +330,15 @@ export class Controller {
     t.nextAt=this.now();this.log(t,"预约页面已就绪");
   }
   async monitorStep(t) {
-    const config=t.config;
-    if(t.roundIndex===0&&!await this.ensureBookingPages(t)) return;
+    const config=t.config,revision=t.revision;
+    if(t.roundIndex===0) {
+      if(!await this.ensureBookingPages(t)||t.revision!==revision) return;
+    }
     if(t.roundIndex<config.venues.length) {
-      const key=config.venues[t.roundIndex],cursor=(t.cursor[key]||0)%config.dates.length,date=config.dates[cursor],revision=t.revision;
+      const key=config.venues[t.roundIndex],cursor=(t.cursor[key]||0)%config.dates.length,date=config.dates[cursor];
       const result=await this.call(t,key,"scan",{date,start:config.start,end:config.end});
       if(t.revision!==revision) return;
-      if(!await this.health(t,result,key)) return;
+      if(!await this.health(t,result,key)||t.revision!==revision) return;
       t.cursor[key]=(cursor+1)%config.dates.length;
       if(result.kind==="not_open") {
         t.roundMisses++;if(t.roundMisses<config.dates.length) return;
@@ -347,11 +352,12 @@ export class Controller {
     t.slots=[...new Map(t.roundSlots.map(slot=>[slotKey(slot),slot])).values()];t.lastCheck=this.now();
     const alertKey=t.slots.map(slotKey).sort().join(";");
     if(t.slots.length&&alertKey!==t.lastAlertKey) {t.lastAlertKey=alertKey;this.log(t,`发现 ${t.slots.length} 个符合条件的空场`);await this.notify(t,slotText(t.slots[0])+(t.slots.length>1?` 等 ${t.slots.length} 个空场`:""));this.check(t);}
+    if(t.revision!==revision) return;
     if(!t.slots.length) {t.lastAlertKey="";this.log(t,"本轮未发现符合条件的空场");}
-    const candidate=autoOrderCandidate(t.slots,config,t.autoHalted,t.attempts,this.now());
+    const candidate=autoOrderCandidate(t.slots,t.config,t.autoHalted,t.attempts,this.now());
     if(candidate) {t.attempts[slotKey(candidate)]=this.now();this.beginAttempt(t,candidate);return;}
     t.message=t.autoHalted?"监控中；自动下单已停止，请核对订单":`监控中，本轮 ${t.slots.length} 个空场`;
-    this.resetRound(t);t.nextAt=this.now()+config.interval*1000;
+    this.resetRound(t);t.nextAt=this.now()+t.config.interval*1000;
   }
   beginAttempt(t,slot) {t.attempt={slot,stage:"select",createdAt:this.now(),stepAt:this.now()};t.phase="attempt";t.message=`正在尝试：${slotText(slot)}`;this.log(t,t.message);}
   async rushStep(t) {
@@ -468,50 +474,47 @@ export class Controller {
     this.log(t,t.message);
     await this.persist(t);this.check(t);
     const res=await this.call(t,key,"api_submit",{slot,fieldId:candidate.fieldId,targetDate:c.targetDate,apiVenueId:t.apiState.venueId,motionType:t.apiState.motionType});
-    t.attempt=null;
-    if(res.kind==="loading") {await this.unknown(t,res.timedOut?"接口提交超时，请核对学校订单":"接口提交期间页面连接中断，请核对学校订单");return;}
+    if(res.kind==="loading") {t.attempt=null;await this.unknown(t,res.timedOut?"接口提交超时，请核对学校订单":"接口提交期间页面连接中断，请核对学校订单");return;}
     if(res.kind==="unavailable") {
+      t.attempt=null;
       this.log(t,`${slot.court} ${slot.hour} 当前不可用，尝试下一个`);
       t.apiCandidateIndex++;t.nextAt=this.now();return;
     }
-    if(!await this.health(t,res,key)) return;
-    if(res.responseKind==="success") {
+    if(res.kind==="ready"&&res.responseKind==="success") {
       t.apiServerErrors=0;
       const orderId=typeof res.data==="number"?(Number.isFinite(res.data)?String(res.data).trim():""):(typeof res.data==="string"?res.data.trim():"");
       if(!orderId) {
+        t.attempt=null;
         await this.unknown(t,"接口返回成功但缺少有效订单号，请核对学校订单");
         return;
       }
       t.autoHalted=true;
-      this.log(t,`接口已返回订单号 ${orderId}，正在核实订单…`);
-      await this.persist(t);
       const startHour=Number(String(candidate.hour).slice(0,2));
       const scheduleTime=`${String(startHour).padStart(2,"0")}:00-${String(startHour+1).padStart(2,"0")}:00`;
-      const verify=await this.call(t,key,"api_verify_order",{orderId,targetDate:c.targetDate,apiVenueId:t.apiState.venueId,scheduleTime,fieldName:slot.court,fieldId:candidate.fieldId}).catch(()=>null);
-      await this.api.tabs.update(t.tabs[key],{active:true}).catch(()=>{});
-      const verifyStatus=verify?.verifyStatus||(verify?.verified?"unpaid":"unverified");
-      const orderState=verify?.orderState||"未知";
-      if(verifyStatus==="confirmed") {
-        await this.finish(t,"success",`已核实抢场成功（已确认，订单号 ${orderId}，状态 ${orderState}）：${slotText(slot)}`);
-        return;
-      }
-      if(verifyStatus==="unpaid") {
-        await this.finish(t,"success",`已核实抢场成功（待付款，订单号 ${orderId}，状态 ${orderState}）：${slotText(slot)}，请尽快完成付款`);
-        return;
-      }
-      if(verifyStatus==="cancelled") {
-        await this.finish(t,"failed",`预约未成功，订单已取消或支付超时（订单号 ${orderId}，状态 ${orderState}），请到我的订单核对`);
-        return;
-      }
-      if(verifyStatus==="mismatch") {
-        await this.unknown(t,`订单号 ${orderId} 与目标场次不符（${verify?.reason||"信息不一致"}），请核对学校订单`);
-        return;
-      }
-      if(verifyStatus==="unknown_state") {
-        await this.unknown(t,`订单号 ${orderId} 状态异常（${verify?.reason||`状态 ${orderState}`}），请核对学校订单`);
-        return;
-      }
-      await this.unknown(t,`接口返回成功、订单号 ${orderId}，但订单复核未完成，请核对学校订单`);
+      t.attempt={
+        slot,
+        stage:"api_verify",
+        orderId,
+        targetDate:c.targetDate,
+        apiVenueId:t.apiState.venueId,
+        scheduleTime,
+        fieldName:slot.court,
+        fieldId:candidate.fieldId,
+        createdAt:this.now(),
+        stepAt:this.now(),
+        verifyLoadingSince:null,
+      };
+      t.message=`正在核实订单 ${orderId}：${slotText(slot)}`;
+      this.log(t,`接口已返回订单号 ${orderId}，正在核实订单…`);
+      await this.persist(t);this.check(t);
+      await this.apiVerifyStep(t);
+      return;
+    }
+    t.attempt=null;
+    if(!await this.health(t,res,key)) return;
+    if(res.responseKind==="unknown") {
+      t.apiServerErrors=0;
+      await this.unknown(t,`接口返回缺少有效结果码${res.msg?`（${res.msg}）`:""}，请核对学校订单`);
       return;
     }
     if(res.responseKind==="captcha") {
@@ -543,6 +546,45 @@ export class Controller {
     t.apiCandidateIndex++;
     t.nextAt=t.apiCandidateIndex<t.apiCandidates.length?this.now():this.now()+API_CONFIG.pollIntervalsMs.grid;
   }
+  async apiVerifyStep(t) {
+    const a=t.attempt,key=a.slot?.venue||t.config.venue,slot=a.slot,orderId=a.orderId;
+    const verify=await this.call(t,key,"api_verify_order",{orderId,targetDate:a.targetDate,apiVenueId:a.apiVenueId,scheduleTime:a.scheduleTime,fieldName:a.fieldName,fieldId:a.fieldId}).catch(()=>null);
+    this.check(t);
+    if(verify?.kind==="loading") {
+      if(!a.verifyLoadingSince) a.verifyLoadingSince=this.now();
+      const budgetMs=(API_CONFIG.orderVerify?.requestTimeoutMs||6000)+3000;
+      if(this.now()-a.verifyLoadingSince<budgetMs) {
+        t.message=`等待页面连接以核实订单 ${orderId}`;
+        t.nextAt=this.now()+300;
+        return;
+      }
+    }
+    t.attempt=null;
+    await this.api.tabs.update(t.tabs[key],{active:true}).catch(()=>{});
+    const verifyStatus=verify?.verifyStatus||(verify?.verified?"unpaid":"unverified");
+    const orderState=verify?.orderState||"未知";
+    if(verifyStatus==="confirmed") {
+      await this.finish(t,"success",`已核实抢场成功（已确认，订单号 ${orderId}，状态 ${orderState}）：${slotText(slot)}`);
+      return;
+    }
+    if(verifyStatus==="unpaid") {
+      await this.finish(t,"success",`已核实抢场成功（待付款，订单号 ${orderId}，状态 ${orderState}）：${slotText(slot)}，请尽快完成付款`);
+      return;
+    }
+    if(verifyStatus==="cancelled") {
+      await this.finish(t,"failed",`预约未成功，订单已取消或支付超时（订单号 ${orderId}，状态 ${orderState}），请到我的订单核对`);
+      return;
+    }
+    if(verifyStatus==="mismatch") {
+      await this.unknown(t,`订单号 ${orderId} 与目标场次不符（${verify?.reason||"信息不一致"}），请核对学校订单`);
+      return;
+    }
+    if(verifyStatus==="unknown_state") {
+      await this.unknown(t,`订单号 ${orderId} 状态异常（${verify?.reason||`状态 ${orderState}`}），请核对学校订单`);
+      return;
+    }
+    await this.unknown(t,`接口返回成功、订单号 ${orderId}，但订单复核未完成，请核对学校订单`);
+  }
   async rejectAttempt(t,message) {
     this.log(t,message);t.attempt=null;
     if(t.mode==="rush") {t.courtIndex++;t.phase="grid";t.nextAt=this.now();}
@@ -555,6 +597,9 @@ export class Controller {
   }
   async orderStep(t) {
     const a=t.attempt,key=a.slot.venue;
+    if(t.mode==="monitor"&&!t.config?.autoOrder&&a.stage!=="result") {
+      t.attempt=null;this.resetRound(t);t.phase="monitor";t.message="自动下单已关闭，继续监控";t.nextAt=this.now();return;
+    }
     if(a.stage==="result") {
       const result=await this.call(t,key,"result",{slot:a.slot,timeout:3100});
       if(result.kind==="loading"&&this.now()-a.submitAt<12000) {t.nextAt=this.now()+300;return;}

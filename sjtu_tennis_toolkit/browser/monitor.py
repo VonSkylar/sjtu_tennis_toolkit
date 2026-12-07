@@ -306,19 +306,27 @@ class VenueMonitor(BookingPageActions):
 
         failure = self._failure_notice_text(page)
         if failure:
+            self._clear_selected_slot(page, slot)
             return "failure", failure
 
         self._click_visible_text_button(page, "立即下单", timeout=3000)
         page.wait_for_timeout(180)
         failure = self._failure_notice_text(page)
         if failure:
+            self._clear_selected_slot(page, slot)
             return "failure", failure
 
         if not self._accept_booking_notice_fast(page):
             raise RuntimeError("没有确认勾选预订须知，已放弃本次自动下单以避免误提交")
 
-        self._click_visible_text_button(page, "提交订单", timeout=3000)
-        return self._wait_for_order_result(page)
+        try:
+            self._click_visible_text_button(page, "提交订单", timeout=3000)
+            result_kind, result_text = self._wait_for_order_result(page)
+        except Exception as exc:
+            return "unknown", f"提交后结果不明确：{exc}"
+        if result_kind == "failure":
+            self._clear_selected_slot(page, slot)
+        return result_kind, result_text
 
     def _select_slot_for_order(self, page, slot: Slot) -> bool:
         """Click the target cell if needed and verify it reached the order bar."""

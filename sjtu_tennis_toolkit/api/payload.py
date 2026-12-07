@@ -126,12 +126,25 @@ def build_order_payload(
     }
 
 
+def _has_result_code(code: Any) -> bool:
+    if code is None or isinstance(code, bool):
+        return False
+    if isinstance(code, int):
+        return True
+    if isinstance(code, str):
+        return bool(code.strip())
+    return False
+
+
 def classify_confirm_response(payload: dict[str, Any]) -> str:
     """Classify a ``ConfirmOrder`` response into a handling category.
 
     Returns one of: ``"success"``, ``"captcha"``, ``"profile"``,
-    ``"rate"``, or ``"taken_or_other"``.
+    ``"rate"``, ``"unknown"``, or ``"taken_or_other"``.
     """
+    if not isinstance(payload, dict) or not _has_result_code(payload.get("code")):
+        return "unknown"
+
     code = payload.get("code")
     msg = str(payload.get("msg") or "")
 

@@ -281,22 +281,149 @@ class BookingPageActions:
             page.wait_for_timeout(100)
         return False
 
-    def _selected_order_matches_slot(self, page, slot: Slot) -> bool:
-        try:
-            body_text = page.evaluate(
-                """
-                () => (document.body.innerText || document.body.textContent || '')
-                """
-            )
-        except Exception:
+    def _selected_order_entries(self, page) -> list[dict[str, object]]:
+        entries = page.evaluate(
+            grid_probe("", """
+              const extractDates = (text) => {
+                const found = new Set();
+                for (const [, y, m, d] of text.matchAll(/(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})/g)) {
+                  found.add(`${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`);
+                }
+                for (const [, m, d] of text.matchAll(/(\\d{1,2})月(\\d{1,2})日/g)) {
+                  found.add(`${m.padStart(2, '0')}-${d.padStart(2, '0')}`);
+                }
+                return Array.from(found);
+              };
+              const entries = new Map();
+              const leaves = visibleElements().filter(
+                (el) =>
+                  el.children.length === 0 &&
+                  /\\d{2}:00-\\d{2}:00/.test(norm(el.innerText || el.textContent || '').replace(/[~～—至]/g, '-'))
+              );
+              for (let el of leaves) {
+                for (let depth = 0; el && depth < 5; depth += 1, el = el.parentElement) {
+                  if (el === document.body || el.tagName === 'TABLE') {
+                    break;
+                  }
+                  const text = norm(el.innerText || el.textContent || '').replace(/[~～—至]/g, '-');
+                  if (text.length > 400) {
+                    break;
+                  }
+                  const courts = new Set();
+                  for (const [, number] of text.matchAll(/场地(\\d+?)(?=\\d{2}:00|\\D|$)/g)) {
+                    const court = Number(number);
+                    if (court >= 1 && court <= geom.courtCount) {
+                      courts.add(court);
+                    }
+                  }
+                  if (courts.size === 1) {
+                    const [court] = courts;
+                    let dates = extractDates(text);
+                    if (dates.length === 0) {
+                      let parent = el.parentElement;
+                      for (let up = depth + 1; parent && up < 5; up += 1, parent = parent.parentElement) {
+                        if (parent === document.body || parent.tagName === 'TABLE') {
+                          break;
+                        }
+                        const parentText = norm(parent.innerText || parent.textContent || '').replace(/[~～—至]/g, '-');
+                        if (parentText.length > 400) {
+                          break;
+                        }
+                        const parentCourts = new Set();
+                        for (const [, number] of parentText.matchAll(/场地(\\d+?)(?=\\d{2}:00|\\D|$)/g)) {
+                          const courtNum = Number(number);
+                          if (courtNum >= 1 && courtNum <= geom.courtCount) {
+                            parentCourts.add(courtNum);
+                          }
+                        }
+                        if (parentCourts.size !== 1) {
+                          break;
+                        }
+                        dates = extractDates(parentText);
+                        if (dates.length > 0) {
+                          break;
+                        }
+                      }
+                    }
+                    for (const timeRange of text.match(/\\d{2}:00-\\d{2}:00/g) || []) {
+                      const key = `场地${court}|${timeRange}`;
+                      entries.set(`${key}|${dates.join(',')}`, { key, dates });
+                    }
+                    break;
+                  }
+                }
+              }
+              return Array.from(entries.values());
+            }
+            """),
+            grid_arguments(),
+        )
+        if not isinstance(entries, list):
+            return []
+        normalized: list[dict[str, object]] = []
+        for item in entries:
+            if not isinstance(item, dict) or not item.get("key"):
+                continue
+            raw_dates = item.get("dates")
+            dates = [str(d) for d in raw_dates] if isinstance(raw_dates, list) else []
+            normalized.append({"key": str(item["key"]), "dates": dates})
+        return normalized
+
+    def _entries_match_slot(self, entries: list[dict[str, object]], slot: Slot) -> bool:
+        if len(entries) != 1:
             return False
-        compact = "".join(str(body_text or "").split())
         try:
             end_hour = int(slot.hour.split(":", 1)[0]) + 1
         except ValueError:
-            end_hour = 0
-        time_range = f"{slot.hour}-{end_hour:02d}:00" if end_hour else slot.hour
-        return slot.court in compact and time_range in compact
+            return False
+        entry = entries[0]
+        expected_key = f"{slot.court}|{slot.hour}-{end_hour:02d}:00"
+        if entry.get("key") != expected_key:
+            return False
+        expected_iso = slot.date.isoformat()
+        expected_md = slot.date.strftime("%m-%d")
+        raw_dates = entry.get("dates")
+        dates = raw_dates if isinstance(raw_dates, list) else []
+        for date_text in dates:
+            if len(str(date_text)) == 10:
+                if date_text != expected_iso:
+                    return False
+            elif date_text != expected_md:
+                return False
+        return True
+
+    def _selected_order_matches_slot(self, page, slot: Slot) -> bool:
+        try:
+            entries = self._selected_order_entries(page)
+        except Exception:
+            return False
+        return self._entries_match_slot(entries, slot)
+
+    def _clear_selected_slot(self, page, slot: Slot) -> bool:
+        try:
+            entries = self._selected_order_entries(page)
+        except Exception:
+            return False
+        if not entries:
+            return True
+        if not self._entries_match_slot(entries, slot):
+            return False
+        try:
+            cell_state = self._slot_cell_state(page, slot)
+            if str(cell_state.get("state", "")) != "selected":
+                return not self._selected_order_entries(page)
+            self._try_select_slot_cell(page, slot, cell_state)
+        except Exception:
+            return False
+        end_at = time.monotonic() + 1.2
+        while time.monotonic() < end_at and not self.stop_event.is_set():
+            try:
+                if not self._selected_order_entries(page):
+                    return True
+            except Exception:
+                return False
+            page.wait_for_timeout(100)
+        return False
 
     # ------------------------------------------------------------------
     # Buttons and notices

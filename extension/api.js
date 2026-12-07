@@ -274,7 +274,16 @@
     return apiRules().rateLimitKeywords.frequent.some(keyword => text.includes(keyword));
   }
 
+  function hasResultCode(code) {
+    if (typeof code === "number") return Number.isFinite(code);
+    if (typeof code === "string") return code.trim().length > 0;
+    return false;
+  }
+
   function classifyConfirmResponse(payload) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload) || !hasResultCode(payload.code)) {
+      return "unknown";
+    }
     const code = payload?.code;
     const msg = String(payload?.msg || "");
     const { success, captcha, profile } = apiRules().responseCodes;
@@ -308,7 +317,7 @@
     return id;
   }
 
-  async function fetchJson(path, { method = "GET", headers = {}, body = null, timeoutMs = apiRules().requestTimeoutMs || 22000, suppressFrequent = false } = {}) {
+  async function fetchJson(path, { method = "GET", headers = {}, body = null, timeoutMs = apiRules().requestTimeoutMs || 22000, suppressFrequent = false, nonJsonAsLoading = false } = {}) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -337,7 +346,7 @@
       try {
         payload = JSON.parse(text);
       } catch {
-        if (resp.status >= 500 || resp.status === 0) {
+        if (nonJsonAsLoading || resp.status >= 500 || resp.status === 0) {
           return { kind: "loading", message: `接口返回非 JSON 响应（HTTP ${resp.status}），服务端异常` };
         }
         return { kind: "login", message: "请在学校页面完成登录" };
@@ -461,6 +470,7 @@
       },
       body,
       suppressFrequent: true,
+      nonJsonAsLoading: true,
     });
     if (res.kind !== "ready") return res;
     const raw = res.payload;

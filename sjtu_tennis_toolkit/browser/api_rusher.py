@@ -422,6 +422,19 @@ class ApiRushBooker(RushBooker):
                         return slot, False, False
                     return None, False, True
 
+                if result.kind == "unknown":
+                    self._consecutive_server_errors = 0
+                    detail = f"（{result.msg}）" if result.msg else ""
+                    self.events.put(
+                        (
+                            "log",
+                            f"场地{court} {hour_text} 接口返回缺少有效结果码{detail}，结果不明确；"
+                            "已停止自动操作以避免重复下单，请到我的订单核对。",
+                        )
+                    )
+                    self._stop_automatically()
+                    return None, False, True
+
                 if result.kind == "captcha":
                     self._consecutive_server_errors = 0
                     self._fallback_reason = "captcha"

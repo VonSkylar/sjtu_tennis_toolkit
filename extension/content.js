@@ -51,8 +51,18 @@
     const end=`${String(Number(slot.hour.slice(0,2))+1).padStart(2,"0")}:00`;
     return `${slot.court}|${slot.hour}-${end}`;
   }
+  function extractDates(text) {
+    const found=new Set();
+    for(const [,y,m,d] of text.matchAll(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/g)) {
+      found.add(`${y}-${m.padStart(2,"0")}-${d.padStart(2,"0")}`);
+    }
+    for(const [,m,d] of text.matchAll(/(\d{1,2})月(\d{1,2})日/g)) {
+      found.add(`${m.padStart(2,"0")}-${d.padStart(2,"0")}`);
+    }
+    return Array.from(found);
+  }
   function selectedEntries() {
-    const entries=new Set();
+    const entries=new Map();
     // Check a small order-summary container, not the whole body (which contains all court labels).
     for(let el of all().filter(el=>el.children.length===0&&/\d{2}:00-\d{2}:00/.test(norm(el.innerText).replace(/[~～—至]/g,"-")))) {
       for(let depth=0;el&&depth<5;depth++,el=el.parentElement) {
@@ -67,15 +77,46 @@
         }
         if(courts.size===1) {
           const [court]=courts;
-          for(const time of text.match(/\d{2}:00-\d{2}:00/g)||[]) entries.add(`场地${court}|${time}`);
+          let dates=extractDates(text);
+          if(!dates.length) {
+            let parent=el.parentElement;
+            for(let up=depth+1;parent&&up<5;up++,parent=parent.parentElement) {
+              if(parent===document.body||parent.tagName==="TABLE") break;
+              const parentText=norm(parent.innerText).replace(/[~～—至]/g,"-");
+              if(parentText.length>400) break;
+              const parentCourts=new Set();
+              for(const [,number] of parentText.matchAll(/场地(\d+?)(?=\d{2}:00|\D|$)/g)) {
+                const courtNum=Number(number);
+                if(courtNum>=1&&courtNum<=P.geometry.courtCount) parentCourts.add(courtNum);
+              }
+              if(parentCourts.size!==1) break;
+              dates=extractDates(parentText);
+              if(dates.length) break;
+            }
+          }
+          for(const time of text.match(/\d{2}:00-\d{2}:00/g)||[]) {
+            const key=`场地${court}|${time}`;
+            entries.set(`${key}|${dates.join(",")}`,{key,dates});
+          }
           break;
         }
       }
     }
-    return entries;
+    return Array.from(entries.values());
   }
-  const onlySelected=(entries,key)=>entries.size===1&&entries.has(key);
-  const selected=slot=>onlySelected(selectedEntries(),selectionKey(slot));
+  function entryMatchesSlot(entry,slot) {
+    if(!entry||entry.key!==selectionKey(slot)) return false;
+    const expectedIso=String(slot.date||"").trim();
+    if(!expectedIso) return true;
+    const expectedMd=expectedIso.slice(5,10);
+    for(const dateText of entry.dates||[]) {
+      if(dateText.length===10) {if(dateText!==expectedIso) return false;}
+      else if(dateText!==expectedMd) return false;
+    }
+    return true;
+  }
+  const onlySelected=(entries,slot)=>entries.length===1&&entryMatchesSlot(entries[0],slot);
+  const selected=slot=>onlySelected(selectedEntries(),slot);
   const selectionConflict=()=>({kind:"manual",message:"订单栏已有其他场次，请清空后点击检查并继续"});
   async function slotTarget(slot,message) {
     const query=args({targetCourt:slot.court,targetHour:slot.hour});
@@ -90,16 +131,16 @@
   }
   async function clearRejectedSelection(slot,message) {
     const {cell,el}=await slotTarget(slot,message);
-    const key=selectionKey(slot),entries=selectedEntries();
-    if(!entries.size) return true;
+    const entries=selectedEntries();
+    if(!entries.length) return true;
     const toggle=el?.closest(".inner-seat.selected-seat");
-    if(!toggle||!onlySelected(entries,key)) return false;
+    if(!toggle||!onlySelected(entries,slot)) return false;
     click(toggle,message,cell);
     for(let n=0;n<12;n++) {
       await sleep(100);guard(message);
       const current=selectedEntries();
-      if(!current.size) return true;
-      if(!onlySelected(current,key)) return false;
+      if(!current.length) return true;
+      if(!onlySelected(current,slot)) return false;
     }
     return false;
   }
@@ -155,7 +196,7 @@
     click(target,message);await sleep(900);guard(message);return true;
   }
   async function perform(m) {
-    guard(m,{deadline:m.action!=="result"});
+    guard(m,{deadline:m.action!=="result"&&m.action!=="api_verify_order"});
     trackOrderNotices(m.action);
     const h=health();
     if(m.action==="prepare") {
@@ -203,7 +244,7 @@
         if(["login","daily_limit","frequent"].includes(res.kind)) binding.submitted=false;
         return {...res,clicked:res.kind!=="login"};
       }
-      if(res.responseKind!=="success") binding.submitted=false;
+      if(res.responseKind!=="success"&&res.responseKind!=="unknown") binding.submitted=false;
       return {...res,clicked:true};
     }
     if(m.action==="dates") return {kind:"ready",...P.dates(args({labels:labels(m.date).map(norm),readyCount:globalThis.SJTU_BOOKING_RULES.dateTabReadyCount}))};
@@ -218,19 +259,19 @@
     if(m.action==="select") {
       binding.submitted=false;
       clearNotices();P.scroll(args({targetHour:m.slot.hour}));await sleep(100);guard(m);
-      const entries=selectedEntries(),targetKey=selectionKey(m.slot);
+      const entries=selectedEntries();
       const rejected=binding.deadline?binding.rejectedSlot:null;
-      if(rejected&&onlySelected(entries,selectionKey(rejected))) {
+      if(rejected&&onlySelected(entries,rejected)) {
         if(!await clearRejectedSelection(rejected,m)) return selectionConflict();
-      }else if(onlySelected(entries,targetKey)) {
+      }else if(onlySelected(entries,m.slot)) {
         binding.rejectedSlot=null;return {kind:"selected"};
-      }else if(entries.size) return selectionConflict();
+      }else if(entries.length) return selectionConflict();
       binding.rejectedSlot=null;
 
       const {cell,el}=await slotTarget(m.slot,m);
       if(!["available","selected"].includes(cell.state)) return {kind:"unavailable",message:cell.reason};
       if(!el) return {kind:"loading",message:"目标格子不在可点击区域"};
-      if(selectedEntries().size) return selectionConflict();
+      if(selectedEntries().length) return selectionConflict();
       click(el,m,cell);
       for(let n=0;n<12;n++) {
         await sleep(100);guard(m);

@@ -117,6 +117,16 @@ class ApiPayloadTest(unittest.TestCase):
             classify_confirm_response({"code": 500, "msg": "该场地已被预订"}),
             "taken_or_other",
         )
+        for missing_code_payload in (
+            {"msg": "gateway response"},
+            {"code": None, "msg": "null code"},
+            {"code": "", "msg": "empty code"},
+            {"code": "   ", "msg": "blank code"},
+            {"code": False, "msg": "bool false"},
+            {"code": True, "msg": "bool true"},
+        ):
+            with self.subTest(payload=missing_code_payload):
+                self.assertEqual(classify_confirm_response(missing_code_payload), "unknown")
 
     def test_captured_real_pricelist_matches_browser_plaintext_format(self) -> None:
         field = {

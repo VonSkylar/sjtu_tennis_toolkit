@@ -28,7 +28,7 @@ def _build_fields() -> list[dict]:
     return fields
 
 
-class ApiRusherFallbackTest(unittest.TestCase):
+class ApiRusherTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.log_path = Path(self._tmp.name) / "rush_log.txt"
@@ -371,6 +371,42 @@ class ApiRusherFallbackTest(unittest.TestCase):
                 logs = self._drain_logs(events)
                 self.assertTrue(any(expected_log in msg for msg in logs), logs)
                 self.assertFalse(any("已核实抢场成功" in msg for msg in logs), logs)
+
+    def test_missing_result_code_stops_without_retrying_other_courts(self) -> None:
+        mock_client = Mock()
+        config, events, booker = self._make_booker_for_order_tests(mock_client)
+        mock_client.confirm_order.return_value = OrderResult(
+            code=None,
+            msg="上游返回异常",
+            data=None,
+            kind="unknown",
+            raw={"msg": "上游返回异常"},
+        )
+
+        with patch.object(RushBooker, "_rush_until_deadline") as fallback_mock:
+            result = booker._rush_until_deadline(Mock(), TimeoutError, config)
+
+        self.assertIsNone(result)
+        self.assertTrue(booker.stop_event.is_set())
+        self.assertEqual(mock_client.confirm_order.call_count, 1)
+        fallback_mock.assert_not_called()
+        logs = self._drain_logs(events)
+        self.assertTrue(any("缺少有效结果码" in msg and "避免重复下单" in msg for msg in logs), logs)
+
+    def test_confirm_order_200_non_json_stops_without_retry(self) -> None:
+        mock_client = Mock()
+        config, events, booker = self._make_booker_for_order_tests(mock_client)
+        mock_client.confirm_order.side_effect = RuntimeError("接口返回非 JSON 响应（HTTP 200），服务端异常。")
+
+        with patch.object(RushBooker, "_rush_until_deadline") as fallback_mock:
+            result = booker._rush_until_deadline(Mock(), TimeoutError, config)
+
+        self.assertIsNone(result)
+        self.assertTrue(booker.stop_event.is_set())
+        self.assertEqual(mock_client.confirm_order.call_count, 1)
+        fallback_mock.assert_not_called()
+        logs = self._drain_logs(events)
+        self.assertTrue(any("结果不明确" in msg and "避免重复下单" in msg for msg in logs), logs)
 
 
 if __name__ == "__main__":

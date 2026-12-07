@@ -1,6 +1,7 @@
 import datetime as dt
 import queue
 import unittest
+from unittest.mock import Mock
 
 from sjtu_tennis_toolkit.browser.monitor import VenueMonitor
 from sjtu_tennis_toolkit.constants import AUTO_ORDER_RETRY_COOLDOWN_SECONDS
@@ -156,6 +157,31 @@ class AutoOrderGuardTest(unittest.TestCase):
         )
 
         self.assertEqual(self.attempts, [])
+
+    def test_exception_after_submit_click_halts_auto_order(self) -> None:
+        page = Mock()
+        page.is_closed.return_value = False
+        self.monitor._pages_by_venue["huxiaoming"] = page
+        self.monitor._clear_transient_notices = Mock()
+        self.monitor._select_slot_for_order = Mock(return_value=True)
+        self.monitor._failure_notice_text = Mock(return_value="")
+        self.monitor._click_visible_text_button = Mock()
+        self.monitor._accept_booking_notice_fast = Mock(return_value=True)
+        self.monitor._wait_for_order_result = Mock(side_effect=RuntimeError("context destroyed"))
+
+        self.monitor._maybe_auto_order_unique_slot(make_config(), [make_slot()])
+
+        self.assertTrue(self.monitor._auto_order_halted)
+        self.assertNotIn("ordered", [kind for kind, _ in self._drain()])
+
+        self.monitor._maybe_auto_order_unique_slot(
+            make_config(),
+            [make_slot(court="场地7", hour="20:00")],
+        )
+        submit_calls = [
+            c for c in self.monitor._click_visible_text_button.call_args_list if c.args[1] == "提交订单"
+        ]
+        self.assertEqual(len(submit_calls), 1)
 
 
 if __name__ == "__main__":

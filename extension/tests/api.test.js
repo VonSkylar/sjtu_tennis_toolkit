@@ -89,6 +89,10 @@ test("buildSpaces、buildOrderPayload 与 classifyConfirmResponse 与 Python 版
     { code: 10001, msg: "请完善个人信息" },
     { code: 500, msg: "请求过于频繁，请稍后再试" },
     { code: 500, msg: "服务器错误，请联系管理员" },
+    { msg: "missing code" },
+    { code: null, msg: "null code" },
+    { code: "", msg: "empty code" },
+    { code: false, msg: "bool code" },
   ];
   const jsClassified = samples.map(s => API.classifyConfirmResponse(s));
   const jsServerErrors = samples.map(s => API.isServerError(s));
@@ -210,6 +214,48 @@ test("verifyAndOpenOrder 瞬时失败最多重试 3 次后可核实成功", asyn
     assert.equal(res.verified, true);
     assert.equal(res.verifyStatus, "confirmed");
     assert.equal(res.orderState, "1");
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.localStorage = origStorage;
+  }
+});
+
+test("confirmOrder 缺少结果码时返回 responseKind=unknown", async () => {
+  const origFetch = globalThis.fetch;
+  const origStorage = globalThis.localStorage;
+  globalThis.localStorage = { getItem: () => "d-test", setItem: () => {} };
+  globalThis.fetch = async () => ({
+    status: 500,
+    url: "https://sports.sjtu.edu.cn/venue/personal/ConfirmOrder",
+    headers: new Map(),
+    text: async () => JSON.stringify({ message: "Internal Server Error" }),
+  });
+  try {
+    const res = await API.confirmOrder({ venTypeId: "vt-1", spaces: [] });
+    assert.equal(res.kind, "ready");
+    assert.equal(res.responseKind, "unknown");
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.localStorage = origStorage;
+  }
+});
+
+test("confirmOrder 遇 HTTP 200 非 JSON 响应返回 loading 而非 login", async () => {
+  const origFetch = globalThis.fetch;
+  const origStorage = globalThis.localStorage;
+  globalThis.localStorage = { getItem: () => "d-test", setItem: () => {} };
+  try {
+    for (const body of ["", "<html>gateway</html>"]) {
+      globalThis.fetch = async () => ({
+        status: 200,
+        url: "https://sports.sjtu.edu.cn/venue/personal/ConfirmOrder",
+        headers: new Map(),
+        text: async () => body,
+      });
+      const res = await API.confirmOrder({ venTypeId: "vt-1", spaces: [] });
+      assert.equal(res.kind, "loading");
+      assert.match(res.message, /HTTP 200/);
+    }
   } finally {
     globalThis.fetch = origFetch;
     globalThis.localStorage = origStorage;
